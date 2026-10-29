@@ -160,3 +160,9 @@ TASK_BOARD_HOST=0.0.0.0
 首页环图、四项数字、比例、当前/全局与任务明细均来自同一次 `/api/board` 的 `sourceAt`。主/子各计一项，容器保持原状态，验证完成是已完成的子集，不能相加；有效领取按快照时未过期的 claimed 租约计数，其本轮已报告与未知单列，不代表此刻进程在跑。图表支持正常标签、人员、优先级、搜索、日期、验证阶段筛选；展开明细可进入原 ID。
 
 测试任务以显式 `test:true` 或精确标签 `test=true` 识别，首页默认排除，正常复选框可纳入；全局和当前沿用同一测试开关。既有任务 API 返回语义不变，不因 UI 测试筛选隐藏 API 记录。当前库内精确 `archived-YYYYMMDD` 标签识别的历史归档默认排除，可用“含历史归档”正常复选框纳入；不凭done/cancelled猜测归档。仅统计当前任务库，全局和当前沿用同一归档开关，不读取额外归档库、不重建第二任务库。来源失败时隐藏旧图表、任务和明细并显示上次成功时间。
+
+## 工作台有限分页投影（显式 opt-in）
+
+`GET /api/tasks?view=workbench&limit=100&cursor=0` 在原认证、强制标签及查询过滤后，返回 `{version:1,view:"workbench",snapshot,total,sourceUpdatedAt,items,next_cursor}`。limit为1..100；cursor为非负整数。后续页必须带首包snapshot及next_cursor；源投影变化返回409 `source_snapshot_changed`，不能拼接不同快照。空源total=0、items=[]、next_cursor=null。
+
+items仅含工作台原列表投影所需身份、状态、时间、标签、有限展示文本及验收摘要字段；不包含description、history或resources。单票详情仍沿原接口。未指定view的/api/tasks仍返回原完整数组，原筛选、claim和生命周期不变。消费者必须读齐total且校验快照、cursor和唯一ID后才能发布数量；缺页/失败/不支持分页均为unknown，不退回下载全量或呈现半板。此路由只读，不授予任何执行权。

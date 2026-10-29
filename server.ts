@@ -1,5 +1,6 @@
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
+import { workbenchPage } from './task-projection';
 import { join, dirname, resolve } from 'node:path';
 import { chmod, mkdir } from 'node:fs/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -248,6 +249,7 @@ function agentGuide(url: URL) {
       byPerson: '/api/tasks?status=ready&topLevel=true&person=<name>',
       people: '/api/people?topLevel=true',
       detail: '/api/tasks/<taskId>',
+      workbenchPages: '/api/tasks?view=workbench&limit=100&cursor=0',
     },
     claim: { method: 'POST', path: '/api/tasks/<taskId>/claim', requiredBody: ['agentId', 'sessionId', 'process', 'cwd'], leaseMinutes: LEASE_MS / 60_000 },
     verification: { path: '/api/tasks/<taskId>/verification', method: 'POST', requiredBody: ['status','reviewer','evidence','expectedBasis'], rule: '独立验证阶段，保留原status；仅done且逐项通过、有交付结果及验证证据才能verified。旧done为独立验证阶段未登记pending，保留历史验收事实；交付/标准变化使验证失效。reviewer为署名，不是认证身份。' },
@@ -299,6 +301,10 @@ async function handler(req: Request): Promise<Response> {
     const status = url.searchParams.get('status'); const priority = url.searchParams.get('priority'); const search = (url.searchParams.get('search') ?? '').toLowerCase(); const project = url.searchParams.get('projectSlug'); const topLevelOnly = url.searchParams.get('topLevel') === 'true'; const tag = scopedTag(url); const person = scopedPerson(url);
     let result = tasks.filter((t) => (!topLevelOnly || !t.parentTaskId) && hasTag(t, tag) && hasPerson(t, person) && (!status || t.status === status) && (!priority || t.priority === priority) && (!project || t.projectSlug === project) && (!search || `${t.id} ${t.title} ${t.description} ${t.tags.join(' ')} ${t.people.join(' ')} ${t.projectSlug} ${t.resources.map((resource) => `${resource.title} ${resource.url} ${resource.note}`).join(' ')}`.toLowerCase().includes(search)));
     result = result.sort(compareTasks);
+    if (url.searchParams.get('view') === 'workbench') {
+      const page = workbenchPage(result, url.searchParams);
+      return json(page.body, page.status);
+    }
     return json(result.map((task) => serializeTask(task, false, tag)));
   }
   if (url.pathname === '/api/tasks/recent' && req.method === 'GET') { const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 3) || 3, 1), 10); const tag = scopedTag(url); const person = scopedPerson(url); return json(tasks.filter((task) => !task.parentTaskId && hasTag(task, tag) && hasPerson(task, person)).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, limit).map(taskSummary)); }
