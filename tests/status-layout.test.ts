@@ -87,3 +87,43 @@ test('every original business status remains displayable when populated, includi
   expect(view.node('#board').innerHTML).toContain('data-id="test-cancelled"');
   expect(view.node('#board').innerHTML).not.toContain('board-empty');
 });
+
+test('source overview uses the same filtered original IDs and snapshot as delivery, with auditable escaped evidence', () => {
+  const tasks = [
+    task('a','blocked',{tags:['iter-current','stage-merged'],resources:[{title:'<source>',url:'javascript:alert(1)'}]}),
+    task('b','done',{tags:['iter-current','stage-partially-merged'],verification:{status:'verified'}}),
+    task('c','ready',{tags:['iter-current','stage-merge']}),
+    task('d','done',{tags:['iter-current']}),
+    task('outside','done',{tags:['iter-next','stage-merged']}),
+    task('archived','done',{tags:['iter-current','stage-merged','archived-20261028']}),
+    task('test-record','done',{test:true,tags:['iter-current','stage-merged']}),
+  ];
+  const view = board(tasks); view.render({scopeTag:'iter-current'});
+  let html = view.node('#progress-overview').innerHTML;
+  expect(html).toContain('data-source-at="2026-10-26T06:00:00Z" data-source-total="4"');
+  expect(html.match(/data-source-task-id=/g)).toHaveLength(4);
+  for (const stage of ['merged','partial','pending','unknown']) expect(html).toContain(`data-source-stage="${stage}"`);
+  expect(html).toContain('data-source-task-id="d" data-source-task-stage="unknown"');
+  expect(html).not.toContain('data-source-task-id="outside"');
+  expect(html).toContain('href="#" target="_blank" rel="noreferrer">&lt;source&gt;');
+  expect(html).toContain('aria-label="已完成 2 / 4，50.0%"');
+  view.node('#search').value = 'b'; view.render({metric:'verified'});
+  html = view.node('#progress-overview').innerHTML;
+  expect(html).toContain('data-source-total="1"');
+  expect(html.match(/data-source-task-id=/g)).toHaveLength(1);
+  expect(html).toContain('data-source-task-id="b" data-source-task-stage="partial"');
+  expect(html).toContain('aria-label="已完成 1 / 1，100.0%"');
+});
+
+test('empty filters have a genuine zero denominator; unavailable source removes all previous source-stage values', () => {
+  const view = board([task('a','done',{tags:['stage-merged']})]);
+  expect(view.node('#progress-overview').innerHTML).toContain('data-source-task-id="a"');
+  view.node('#search').value = 'no-match'; view.render();
+  expect(view.node('#progress-overview').innerHTML).toContain('data-source-total="0"');
+  expect(view.node('#progress-overview').innerHTML).not.toContain('data-source-task-id=');
+  view.node('#search').value = ''; view.render();
+  view.render({available:false,error:'TEST source unavailable'});
+  expect(view.node('#progress-overview').innerHTML).not.toContain('data-source-stage=');
+  expect(view.node('#progress-overview').innerHTML).not.toContain('data-source-task-id=');
+  expect(view.node('#progress-overview').innerHTML).toContain('不可用');
+});

@@ -56,3 +56,23 @@ export function taskMetrics(tasks, at) {
     blocked: count(task => task.status === 'blocked'), cancelled: count(task => task.status === 'cancelled'),
   };
 }
+
+// Source stages are declarations on the original ticket, not delivery/verification results.
+// Module-specific tags (for example stage-wb-pending) remain visible as context only.
+const sourceStageTags = {
+  'stage-merged': 'merged',
+  'stage-partially-merged': 'partial',
+  'stage-merge': 'pending',
+};
+export function taskSourceStage(task) {
+  const tags = [...new Set((task.tags || []).map(tag => String(tag).trim().toLowerCase()))]
+    .filter(tag => tag.startsWith('stage-'));
+  const stages = [...new Set(tags.map(tag => sourceStageTags[tag]).filter(Boolean))];
+  return {stage: stages.length === 1 ? stages[0] : 'unknown', tags,
+    reason: stages.length > 1 ? '源码阶段标签冲突' : stages.length ? '' : '未登记明确源码阶段标签'};
+}
+export function sourceStageMetrics(tasks) {
+  const counts = {total: tasks.length, merged: 0, partial: 0, pending: 0, unknown: 0};
+  for (const task of tasks) counts[taskSourceStage(task).stage]++;
+  return counts;
+}
