@@ -25,6 +25,7 @@ AI 应先读取无需认证的 `GET /.well-known/forgeax-task-board`，再按其
 | GET | `/api/people` | 获取协作人员及任务数；可用 `tag`、`projectSlug`、`topLevel=true` 过滤统计范围 |
 | GET | `/api/agent-guide` | 获取机器可读的 AI 接入协议、查询方式和 claim 生命周期 |
 | GET | `/api/events` | SSE 实时事件流 |
+| GET (Upgrade) | `/api/events/ws` | 同源 WebSocket 实时事件流，与 SSE 相同事件；网页默认使用，不占 HTTP/1 请求槽 |
 
 ## 标签作用域
 

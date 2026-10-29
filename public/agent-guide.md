@@ -1,5 +1,7 @@
 # ForgeaX Task Board · AI 接入指南
 
+网页实时订阅使用同源 `/api/events/ws` WebSocket，沿原认证、只读事件与来源失败语义；旧 `/api/events` SSE 保留兼容。多页使用 WebSocket，避免 HTTP/1 长流占满普通请求连接。新网页资产需正常刷新加载；旧缓存页面的 EventSource 仍沿旧行为。
+
 这份文档是远程 AI、自动化机器和团队成员接入待办的稳定入口。
 
 ## 发现与认证

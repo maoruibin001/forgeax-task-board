@@ -1,6 +1,7 @@
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
 import { workbenchPage } from './task-projection';
+import type { ServerWebSocket } from 'bun';
 import { join, dirname, resolve } from 'node:path';
 import { chmod, mkdir } from 'node:fs/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -102,6 +103,7 @@ function makeTask(input: Partial<Task> & Pick<Task, 'title'>): Task {
 
 let tasks: Task[] = [];
 const clients = new Set<ReadableStreamDefaultController>();
+const eventSockets = new Set<ServerWebSocket>();
 let lastReminderDate = '';
 
 async function load() {
@@ -123,7 +125,11 @@ async function save() {
 function enqueueSave() { saveQueue = saveQueue.then(save, save); return saveQueue; }
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(() => void enqueueSave().catch((error) => console.error('[task-board] save failed', error)), 30); }
 async function flushPendingSave() { clearTimeout(saveTimer); await enqueueSave(); }
-function broadcast(event: unknown) { const data = `data: ${JSON.stringify(event)}\n\n`; for (const c of clients) { try { c.enqueue(data); } catch { clients.delete(c); } } }
+function broadcast(event: unknown) {
+  const payload = JSON.stringify(event), data = `data: ${payload}\n\n`;
+  for (const c of clients) { try { c.enqueue(data); } catch { clients.delete(c); } }
+  for (const socket of eventSockets) { try { socket.send(payload); } catch { eventSockets.delete(socket); } }
+}
 function record(t: Task, type: TaskEvent['type'], actor: string, note?: string, progress?: number) { t.history ??= []; t.history.push({ id: crypto.randomUUID(), type, at: now(), actor, ...(note ? { note } : {}), ...(progress === undefined ? {} : { progress }) }); }
 function touch(t: Task) {
   const v = t.verification;
@@ -250,6 +256,7 @@ function agentGuide(url: URL) {
       people: '/api/people?topLevel=true',
       detail: '/api/tasks/<taskId>',
       workbenchPages: '/api/tasks?view=workbench&limit=100&cursor=0',
+      browserEvents: '/api/events/ws (same-origin authenticated WebSocket; read-only events)',
     },
     claim: { method: 'POST', path: '/api/tasks/<taskId>/claim', requiredBody: ['agentId', 'sessionId', 'process', 'cwd'], leaseMinutes: LEASE_MS / 60_000 },
     verification: { path: '/api/tasks/<taskId>/verification', method: 'POST', requiredBody: ['status','reviewer','evidence','expectedBasis'], rule: '独立验证阶段，保留原status；仅done且逐项通过、有交付结果及验证证据才能verified。旧done为独立验证阶段未登记pending，保留历史验收事实；交付/标准变化使验证失效。reviewer为署名，不是认证身份。' },
@@ -378,7 +385,7 @@ async function shutdown(signal: string) {
 
 await load(); setInterval(reminderTick, 30_000); setInterval(expireLeases, 60_000);
 for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) process.on(signal, () => void shutdown(signal));
-Bun.serve({ hostname: HOST, port: PORT, idleTimeout: 0, fetch: async (req) => {
+Bun.serve({ hostname: HOST, port: PORT, idleTimeout: 0, fetch: async (req, server) => {
   const url = new URL(req.url);
   if (url.pathname === '/.well-known/forgeax-task-board' && req.method === 'GET') return discovery(url);
   if (url.pathname === '/agent-guide.md' && req.method === 'GET') return new Response(Bun.file(join(ROOT, 'public', 'agent-guide.md')), { headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' } });
@@ -390,8 +397,18 @@ Bun.serve({ hostname: HOST, port: PORT, idleTimeout: 0, fetch: async (req) => {
     return new Response(file, { headers: { 'cache-control': 'no-store' } });
   }
   if (!authorized(req)) return url.pathname.startsWith('/api/') ? unauthorized() : loginRedirect(url);
+  if (url.pathname === '/api/events/ws') {
+    const origin = req.headers.get('origin');
+    if (origin && origin !== url.origin) return json({error:'Origin refused'},403);
+    if (server.upgrade(req)) return;
+    return json({error:'WebSocket upgrade required'},400);
+  }
   if (REQUIRED_TAG && url.pathname === '/' && normalizeTag(url.searchParams.get('tag')) !== REQUIRED_TAG) { url.searchParams.set('tag', REQUIRED_TAG); return Response.redirect(url, 302); }
   if (url.pathname.startsWith('/api/')) return handler(req);
   const path = url.pathname === '/' ? '/index.html' : url.pathname; const file = Bun.file(join(ROOT, 'public', path)); return (await file.exists()) ? new Response(file) : new Response('Not found', { status: 404 });
+}, websocket:{
+  open(socket) { eventSockets.add(socket); socket.send(JSON.stringify({type:'connected'})); },
+  close(socket) { eventSockets.delete(socket); },
+  message() { /* Read-only subscription: client messages never perform actions. */ },
 } });
 console.log(`[task-board] running at http://${HOST}:${PORT} · timezone ${TZ} · scope ${REQUIRED_TAG || 'all'} · auth ${AUTH_USER && AUTH_PASSWORD ? 'enabled' : 'disabled'}`);

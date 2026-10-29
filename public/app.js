@@ -1,4 +1,5 @@
 import { readyChildQueue, hasReadyConflict, directionNote, isTestTask, isArchivedTask, validClaim, verifiedTask, metricMatch, taskMetrics } from './board-selectors.js';
+import { subscribeTaskEvents } from './task-events.js';
 
 const acceptanceLabels = {pending:'待验收',passed:'已通过',failed:'未通过'};
 function acceptanceEditor(items=[]) { $('#acceptance-items').innerHTML=''; items.forEach(appendAcceptance); }
@@ -252,7 +253,19 @@ $('#new-task').onclick = () => openNew(); $('#close-modal').onclick = closeModal
 $('#person-filter').onchange = () => { state.scopePerson = $('#person-filter').value; const url = new URL(location.href); if (state.scopePerson) url.searchParams.set('person', state.scopePerson); else url.searchParams.delete('person'); url.hash = ''; history.replaceState(null, '', `${url.pathname}${url.search}`); state.currentTask = null; state.view = 'board'; render(); };
 window.addEventListener('hashchange', () => { const id = new URLSearchParams(location.hash.replace(/^#/, '')).get('task'); if (id) void openDetail(id, false); });
 const hashTask = new URLSearchParams(location.hash.replace(/^#/, '')).get('task'); if (hashTask) void openDetail(hashTask, false);
-const events = new EventSource('/api/events'); events.onmessage = handleEvent; events.onopen = () => void refresh(); events.onerror = () => void refresh();
+let stopEvents;
+function startEvents() {
+  if (stopEvents) return;
+  stopEvents = subscribeTaskEvents({origin:location.origin, onmessage:handleEvent,
+    onopen:() => void refresh(), onunavailable:() => void refresh()});
+}
+function pauseEvents() {
+  stopEvents?.();
+  stopEvents = undefined;
+}
+window.addEventListener('pagehide', pauseEvents);
+window.addEventListener('pageshow', startEvents);
+startEvents();
 void configureSession();
 void refresh();
 

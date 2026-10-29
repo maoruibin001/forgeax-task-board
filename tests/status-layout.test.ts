@@ -5,7 +5,7 @@ import * as selectors from '../public/board-selectors.js';
 
 // Exercise the actual renderer with a minimal DOM sink. Fixtures never reach a board server.
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const rendering = source.slice(source.indexOf('\n') + 1, source.indexOf('let refreshSequence'));
+const rendering = source.slice(source.indexOf('const acceptanceLabels'), source.indexOf('let refreshSequence'));
 function board(tasks: any[]) {
   const nodes = new Map<string, any>();
   const node = (selector: string) => {
