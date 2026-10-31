@@ -1,6 +1,7 @@
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
 import { workbenchPage } from './task-projection';
+import { deliveryPage } from './delivery-metadata';
 import type { ServerWebSocket } from 'bun';
 import { join, dirname, resolve } from 'node:path';
 import { chmod, mkdir } from 'node:fs/promises';
@@ -255,6 +256,7 @@ function agentGuide(url: URL) {
       byPerson: '/api/tasks?status=ready&topLevel=true&person=<name>',
       people: '/api/people?topLevel=true',
       detail: '/api/tasks/<taskId>',
+      deliveryMetadata: {path:'/api/tasks?view=delivery-metadata&limit=100&cursor=0',schemaVersion:1,maxRows:2000,maxPageBytes:8388608,testPartitions:['all','0','1'],consistency:'same snapshot/total/partition across all pages; fail closed on change, missing pages, omissions or identity mismatch; no partial denominator'},
       workbenchPages: '/api/tasks?view=workbench&limit=100&cursor=0',
       browserEvents: '/api/events/ws (same-origin authenticated WebSocket; read-only events)',
     },
@@ -307,6 +309,14 @@ async function handler(req: Request): Promise<Response> {
   if (url.pathname === '/api/tasks' && req.method === 'GET') {
     const status = url.searchParams.get('status'); const priority = url.searchParams.get('priority'); const search = (url.searchParams.get('search') ?? '').toLowerCase(); const project = url.searchParams.get('projectSlug'); const topLevelOnly = url.searchParams.get('topLevel') === 'true'; const tag = scopedTag(url); const person = scopedPerson(url);
     let result = tasks.filter((t) => (!topLevelOnly || !t.parentTaskId) && hasTag(t, tag) && hasPerson(t, person) && (!status || t.status === status) && (!priority || t.priority === priority) && (!project || t.projectSlug === project) && (!search || `${t.id} ${t.title} ${t.description} ${t.tags.join(' ')} ${t.people.join(' ')} ${t.projectSlug} ${t.resources.map((resource) => `${resource.title} ${resource.url} ${resource.note}`).join(' ')}`.toLowerCase().includes(search)));
+    if (url.searchParams.get('view') === 'delivery-metadata') {
+      const test = url.searchParams.get('test') ?? 'all';
+      if (!['all','0','1'].includes(test)) return json({error:'invalid_test_partition'},400);
+      if (test !== 'all') result = result.filter(t => (t.test === true || hasTag(t,'test=true')) === (test === '1'));
+      const page = deliveryPage(result, url.searchParams, {projectSlug:project, test, requiredTag:REQUIRED_TAG || null,
+        tag:tag || null, person:person || null, status, priority, search, topLevel:topLevelOnly});
+      return json(page.body,page.status);
+    }
     result = result.sort(compareTasks);
     if (url.searchParams.get('view') === 'workbench') {
       const page = workbenchPage(result, url.searchParams);

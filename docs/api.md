@@ -169,3 +169,14 @@ TASK_BOARD_HOST=0.0.0.0
 `GET /api/tasks?view=workbench&limit=100&cursor=0` 在原认证、强制标签及查询过滤后，返回 `{version:1,view:"workbench",snapshot,total,sourceUpdatedAt,items,next_cursor}`。limit为1..100；cursor为非负整数。后续页必须带首包snapshot及next_cursor；源投影变化返回409 `source_snapshot_changed`，不能拼接不同快照。空源total=0、items=[]、next_cursor=null。
 
 items仅含工作台原列表投影所需身份、状态、时间、标签、有限展示文本及验收摘要字段；不包含description、history或resources。单票详情仍沿原接口。未指定view的/api/tasks仍返回原完整数组，原筛选、claim和生命周期不变。消费者必须读齐total且校验快照、cursor和唯一ID后才能发布数量；缺页/失败/不支持分页均为unknown，不退回下载全量或呈现半板。此路由只读，不授予任何执行权。
+
+
+## 完整交付元数据有界分页（schemaVersion 1）
+
+先从 `/api/agent-guide` 的 `taskQueries.deliveryMetadata` 发现能力，再读 `/api/tasks?view=delivery-metadata&projectSlug=persona&test=0&limit=100&cursor=0`；旧服务没有该能力时停止，不猜未知 view，不退回全量转储或逐票 N+1。沿用原认证、强制 tag、person/status/priority/search/topLevel 与项目筛选。`test=0/1/all`（默认all）按原boolean true或test=true标签分区；行中缺失boolean保留null及omission，不能当作确定非测试。
+
+同一既有内存 store 同步投影，无新存储/缓存/运行账。返回 schemaVersion、view、projectSlug、test、完整partition、snapshot、total、observedAt、items、next_cursor、page omissions及sourceOmissionCount。每行含原id/parentTaskId/projectSlug/test/tags/status/completedAt；history仅保留全部claimed/completed/released/lease_expired的原event id/type/at，不带note/actor私密文本，不推断掉棒。AC给count、原criterion id/status和evidencePresent、allPassedWithEvidence；resultPresent给存在性；verification沿正常verificationView，提供status/registered/at/evidencePresent/reviewerPresent/basisCurrent。未登记独核为pending/registered=false，证据及basis为null，不自动成为review PASS。缺失/异常字段为null并列出taskId/field/reason，不以缺失当false/0。证据非空只代表存在，页面不认证真实性或独立身份。
+
+contentRevision为该行投影和omissions摘要；snapshot包含全部有序ID/投影/omissions与partition，包括原事件ID，能识别同毫秒追加；不含仅更新时间、progress/renewed正文或observedAt。只改变非空结果/证据正文且无独核依据变化时不影响存在性投影。scope、筛选、limit必须保持不变；每页必须同snapshot/total/partition，唯一ID读齐total且next_cursor终止、校验schema与omissions后才可发布分母。有相关omission、409变化、缺页、重复ID、截断、错误或旧服务不支持时视源unknown，不公布部分数量、不盲重试。
+
+limit 1..100，cursor为相同limit的页边界（后页必带snapshot）；最多2000行，每页8MiB，发第一页前预检全部页字节上限，超界413无items，身份缺失/重复422，错页400，内容/partition变化409。分母只覆盖当前保留的配置任务库，不覆盖未登记的desktop-main历史、可信掉棒分类、gate ledger、判断cohort或本人验收。observedAt只是观测时间，不是事件revision。

@@ -138,3 +138,6 @@ curl -fsS --user "$TASK_BOARD_USER:$TASK_BOARD_PASSWORD" \
 首页环图、四项数字、比例、当前/全局与任务明细均来自同一次 `/api/board` 的 `sourceAt`。主/子各计一项，容器保持原状态，验证完成是已完成的子集，不能相加；有效领取按快照时未过期的 claimed 租约计数，其本轮已报告与未知单列，不代表此刻进程在跑。图表支持正常标签、人员、优先级、搜索、日期、验证阶段筛选；展开明细可进入原 ID。
 
 测试任务以显式 `test:true` 或精确标签 `test=true` 识别，首页默认排除，正常复选框可纳入；全局和当前沿用同一测试开关。既有任务 API 返回语义不变，不因 UI 测试筛选隐藏 API 记录。当前库内精确 `archived-YYYYMMDD` 标签识别的历史归档默认排除，可用“含历史归档”正常复选框纳入；不凭done/cancelled猜测归档。仅统计当前任务库，全局和当前沿用同一归档开关，不读取额外归档库、不重建第二任务库。来源失败时隐藏旧图表、任务和明细并显示上次成功时间。
+
+
+完整交付元数据来源：先查机器指南 `taskQueries.deliveryMetadata` 能力，存在才读取 `/api/tasks?view=delivery-metadata&projectSlug=persona&test=0&limit=100&cursor=0`。原store有界投影包括canonical生命周期事件id/at、completedAt、AC/结果证据存在性和正常独核状态。后页须同snapshot/total/partition、固定筛选与limit、唯一ID读齐全部；缺页、变化、相关omissions、超界或不支持时源unknown，不返回部分分母，不退回全量/N+1。最多2000行/100项每页/8MiB每页；不认证证据真实性，不覆盖未登记历史或掉棒分类。详见docs/api.md的完整字段与错误合同。
