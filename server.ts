@@ -1,3 +1,4 @@
+import {progressState, progressChange, latestMeaningfulProgress} from './progress-events';
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
 import { workbenchPage } from './task-projection';
@@ -24,7 +25,7 @@ type Status = 'inbox' | 'ready' | 'claimed' | 'blocked' | 'done' | 'cancelled';
 type Priority = 'urgent' | 'high' | 'normal' | 'low';
 type ResourceKind = 'requirement' | 'bug' | 'acceptance_doc' | 'acceptance_artifact';
 type TaskResource = { id: string; kind: ResourceKind; title: string; url: string; note: string; addedAt: string; addedBy: string };
-type TaskEvent = { id: string; type: 'created' | 'claimed' | 'progress' | 'renewed' | 'released' | 'blocked' | 'completed' | 'updated' | 'lease_expired' | 'verification_recorded' | 'verification_invalidated'; verification?: Verification; at: string; actor: string; note?: string; progress?: number };
+type TaskEvent = { id: string; type: 'created' | 'claimed' | 'progress' | 'renewed' | 'released' | 'blocked' | 'completed' | 'updated' | 'lease_expired' | 'verification_recorded' | 'verification_invalidated'; verification?: Verification; change?: any; source?: string; at: string; actor: string; note?: string; progress?: number };
 type Task = {
   id: string; title: string; description: string; status: Status; priority: Priority;
   createdAt: string; updatedAt: string; deadline: string | null; tags: string[]; people: string[];
@@ -110,7 +111,11 @@ let lastReminderDate = '';
 async function load() {
   await mkdir(DATA_DIR, { recursive: true });
   try { tasks = JSON.parse(await Bun.file(DATA_FILE).text()); tasks = tasks.map((task) => ({ ...task, tags: normalizeTags(task.tags), people: normalizePeople(task.people), progress: task.progress ?? (task.status === 'done' ? 100 : 0), history: task.history ?? [], claim: task.claim ? { ...task.claim, process: task.claim.process, cwd: task.claim.cwd } : null, assignee: task.assignee ? { ...task.assignee, process: task.assignee.process, cwd: task.assignee.cwd } : null })); }
-  catch { tasks = seed; await save(); }
+  catch (error) {
+    // Never replace an existing task store after a read/schema/JSON failure.
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+    tasks = seed; await save();
+  }
   tasks = tasks.map((task) => ({ ...task, parentTaskId: normalizeParentId(task.parentTaskId), resources: normalizeResources(task.resources), acceptanceCriteria: task.acceptanceCriteria === undefined ? [] : (parseAcceptance(task.acceptanceCriteria).error ? [{id:'invalid-record',criterion:'原验收记录格式异常，须核对恢复',status:'pending',evidence:''}] : parseAcceptance(task.acceptanceCriteria).criteria) }));
   expireLeases();
 }
@@ -143,7 +148,7 @@ function touch(t: Task) {
 }
 function expireLeases() { const time = Date.now(); let changed = false; for (const t of tasks) if (t.status === 'claimed' && t.claim && Date.parse(t.claim.leaseUntil) <= time) { const agentId = t.claim.agentId; t.status = 'ready'; t.claim = null; t.assignee = null; record(t, 'lease_expired', agentId, 'Claim lease expired; task returned to ready'); t.updatedAt = now(); changed = true; broadcast({ type: 'task.lease_expired', taskId: t.id }); } if (changed) persist(); }
 function find(id: string) { return tasks.find((t) => t.id === id); }
-function taskSummary(t: Task) { return { test: t.test === true, verification: verificationView(t), latestReport: taskReport(t), id: t.id, title: t.title, status: t.status, priority: t.priority, progress: t.progress, deadline: t.deadline, tags: t.tags, people: t.people, projectSlug: t.projectSlug, parentTaskId: t.parentTaskId, updatedAt: t.updatedAt, assignee: t.assignee, claim: t.claim }; }
+function taskSummary(t: Task) { return { latestMeaningfulProgress:latestMeaningfulProgress(t), test: t.test === true, verification: verificationView(t), latestReport: taskReport(t), id: t.id, title: t.title, status: t.status, priority: t.priority, progress: t.progress, deadline: t.deadline, tags: t.tags, people: t.people, projectSlug: t.projectSlug, parentTaskId: t.parentTaskId, updatedAt: t.updatedAt, assignee: t.assignee, claim: t.claim }; }
 function taskReport(t: Task) {
   const claimIndex = t.claim ? t.history.findLastIndex(event => event.type === 'claimed'
     && event.actor === t.claim!.agentId && event.at === t.claim!.claimedAt) : -1;
@@ -359,6 +364,7 @@ async function handler(req: Request): Promise<Response> {
     if (parentErrorMessage) return json({ error: parentErrorMessage }, 400);
     const resources = 'resources' in input ? normalizeResources(input.resources) : task.resources;
     if ('resources' in input && (!Array.isArray(input.resources) || resources.length !== input.resources.length)) return json({ error:'each resource requires kind, title and url' },400);
+    const beforeProgressState = progressState(task);
     const beforeBasis = verificationBasis(task); const wasDone = task.status === 'done';
     const allowed = ['title', 'description', 'status', 'priority', 'deadline', 'projectSlug', 'blockedReason', 'assignee', 'progress', 'result'];
     for (const key of allowed) if (key in input) (task as any)[key] = input[key];
@@ -372,6 +378,8 @@ async function handler(req: Request): Promise<Response> {
     }
     if (task.status !== 'claimed') task.claim = null;
     record(task, 'updated', input.actorId ?? 'human', input.note);
+    const change = progressChange(beforeProgressState, progressState(task));
+    if (change) Object.assign(task.history.at(-1)!, {change,source:String(input.source ?? '').slice(0,2000)});
     if (task.status === 'done' && (!wasDone || !task.completedAt)) { task.completedAt = now(); task.completedBy = String(input.actorId ?? 'human'); task.progress = 100; }
     touch(task); return json(serializeTask(task, true, tag));
   }

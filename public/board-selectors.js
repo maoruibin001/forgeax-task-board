@@ -76,3 +76,18 @@ export function sourceStageMetrics(tasks) {
   for (const task of tasks) counts[taskSourceStage(task).stage]++;
   return counts;
 }
+
+// Equal weights describe registered progress, never actual effort or acceptance.
+// Containers are organizational rows; a filtered container never imports hidden children.
+export function partialProgress(tasks, allTasks) {
+  const containers = new Set(allTasks.filter(t => t.parentTaskId).map(t => t.parentTaskId));
+  const leaves = tasks.filter(t => !containers.has(t.id) && t.status !== 'cancelled');
+  const known = leaves.filter(t => typeof t.progress === 'number' && Number.isFinite(t.progress) && t.progress >= 0 && t.progress <= 100);
+  const sum = known.reduce((n,t) => n+t.progress,0);
+  return {sum, denominator:known.length, mean:known.length ? sum/known.length : null,
+    eligible:leaves.length, unknown:leaves.length-known.length,
+    zeros:known.filter(t=>t.progress===0).length, partial:known.filter(t=>t.progress>0 && t.progress<100).length,
+    unaccepted100:known.filter(t=>t.progress===100 && t.status!=='done').length,
+    containers:tasks.filter(t=>containers.has(t.id)).length, cancelled:tasks.filter(t=>t.status==='cancelled').length,
+    ids:known.map(t=>t.id)};
+}
