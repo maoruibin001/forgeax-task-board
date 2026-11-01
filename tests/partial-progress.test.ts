@@ -25,3 +25,11 @@ test('structured result/acceptance/stage edits track real field differences, gen
  const change=progressChange(before,progressState({...task,tags:['stage-merged'],result:'new result'}));expect(change.fields).toEqual(['result','stages']);
  expect(latestMeaningfulProgress({history:[{type:'updated',at:'now',change,source:'original-receipt',actor:'author'}]})).toMatchObject({kind:'registered-change',source:'original-receipt',at:'now'});
 });
+
+
+test('mixed PATCH progress and same-value report keep the actual structured change time',()=>{
+ const change={fields:['progress'],before:{progress:20},after:{progress:40}};
+ const history=[{type:'progress',at:'01:00',progress:20},{type:'updated',at:'02:00',change,source:'test://actual-patch'},{type:'progress',at:'03:00',progress:40,note:'read processed same value'}];
+ expect(latestMeaningfulProgress({history})).toMatchObject({at:'02:00',kind:'registered-change',source:'test://actual-patch'});
+ expect(latestMeaningfulProgress({history:[...history,{type:'progress',at:'04:00',progress:10}]})).toMatchObject({at:'04:00',before:40,after:10});
+});

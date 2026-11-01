@@ -11,7 +11,10 @@ export function progressChange(before:any, after:any) {
 export function latestMeaningfulProgress(task:any) {
   let previous:number|null=null, latest:any=null;
   for(const event of task.history||[]) {
-    if(event.change?.fields?.length) latest={at:event.at,actor:event.actor,source:event.source||null,kind:'registered-change',change:event.change,note:event.note||''};
+    if(event.change?.fields?.length) {
+      latest={at:event.at,actor:event.actor,source:event.source||null,kind:'registered-change',change:event.change,note:event.note||''};
+      if(event.change.fields.includes('progress')) previous=Number.isFinite(event.change.after?.progress) ? event.change.after.progress : null;
+    }
     if(['progress','blocked','completed'].includes(event.type) && Number.isFinite(event.progress)) {
       if(previous!==null && previous!==event.progress)
         latest={at:event.at,actor:event.actor,source:event.source||null,kind:'registered-percentage',before:previous,after:event.progress,note:event.note||''};
