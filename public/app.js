@@ -97,7 +97,7 @@ function renderReadyQueue(list) {
 }
 function progressMarkup(t) {
   const report = t.latestReport;
-  return `<div class="task-progress">${report ? `<strong>${report.progress === undefined ? esc(labels[t.status] || t.status) : `已记录进度 ${esc(report.progress)}%`}</strong><span>${esc(report.note || '未填写进展说明')}</span><small>报告于 ${formatDate(report.at)}</small>` : '<strong>尚无本次进展报告</strong>'}<small>任务更新 ${formatDate(t.updatedAt)}</small>${t.claim ? `<small>领取于 ${formatDate(t.claim.claimedAt)} · 租约至 ${formatDate(t.claim.leaseUntil)}</small>` : ''}${t.status === 'blocked' && t.blockedReason ? `<span class="danger-text">阻塞：${esc(t.blockedReason)}</span>` : ''}</div>`;
+  return `<div class="task-progress">${report ? `<strong>${report.progress === undefined ? esc(labels[t.status] || t.status) : `已记录进度 ${esc(report.progress)}%`}</strong><span>${esc(report.note || '未填写进展说明')}</span><small>报告于 ${formatDate(report.at)}</small>` : '<strong>尚无本次进展报告</strong>'}<small>任务更新 ${formatDate(t.updatedAt)}</small>${t.claim ? `<small>领取于 ${formatDate(t.claim.claimedAt)} · 租约至 ${formatDate(t.claim.leaseUntil)}</small>` : ''}${t.status === 'blocked' ? `<span class="danger-text">阻塞：${esc(t.blockedReason)}</span><span>分类：${esc(t.blockedKind || 'unclassified')} · 处理角色：${esc(t.blockPolicy?.owner || 'unknown')}</span>${t.blockPolicy?.alert ? '<strong class="danger-text">一级门禁告警 · 待处理</strong>' : ''}${t.blockPolicy?.escalation ? `<strong class="danger-text">SLA 已升级：${esc(t.blockPolicy.escalation.kind)} · ${formatDate(t.blockPolicy.escalation.at)}</strong><small>处理事件已登记；本人送达与实际解卡尚未确认。</small>` : ''}` : ''}</div>`;
 }
 function childSummary(parent, matched) {
   const children = population().filter(t => t.parentTaskId === parent.id);

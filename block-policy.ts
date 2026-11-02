@@ -1,0 +1,114 @@
+/** D22-01 deterministic block metadata. No model, dispatch, owner answer or send. */
+import {createHash} from 'node:crypto';
+export const policies = {
+  owner_decision: {owner:'scheduler', action:'prepare_blind_question', slaHours:72, escalation:'daily_review_top_once'},
+  needs_judgment: {owner:'scheduler', action:'request_judgment', slaHours:null, escalation:'after_two_failures_owner_decision'},
+  dependency: {owner:'scheduler', action:'observe_dependencies', slaHours:168, escalation:'daily_review'},
+  author_unknown: {owner:'scheduler', action:'verify_original_author', slaHours:24, escalation:'verify_expired_lease_before_reassign'},
+  gate_conflict: {owner:'scheduler', action:'level_one_alert', slaHours:24, escalation:'daily_review_top_once'},
+  explicit_pause: {owner:'owner', action:'weekly_review_only', slaHours:null, escalation:null},
+  next_iteration: {owner:'owner', action:'weekly_review_only', slaHours:null, escalation:null},
+  management_required: {owner:'main_until_triage_cutover', action:'substantive_reply_required', slaHours:null, escalation:'business_hours_30_minutes'},
+  unclassified: {owner:'scheduler', action:'classify_from_evidence', slaHours:null, escalation:null},
+} as const;
+export type BlockKind = keyof typeof policies;
+export const isKind=(x:unknown):x is BlockKind=>typeof x==='string' && Object.hasOwn(policies,x);
+const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+export function blockRevision(t:any) { return hash([t.id,t.status,t.updatedAt,t.blockedReason,t.blockedKind,t.blockPolicy,t.claim]); }
+export function activeBlock(t:any) {return !['done','cancelled'].includes(t.status) && (t.status==='blocked'||!!t.blockedReason);}
+export function validateKind(input:any) {return 'blockedKind' in input && !isKind(input.blockedKind) ? 'invalid blockedKind' : null;}
+export function syncBlock(task:any, before:any, at:string, kind?:BlockKind) {
+  if (!activeBlock(task)) {
+    if (task.blockPolicy?.resolvedAt===null) {
+      task.blockResolutions=[...(task.blockResolutions||[]),{...task.blockPolicy,kind:task.blockedKind,resolvedAt:at}];
+      task.blockPolicy={...task.blockPolicy,resolvedAt:at};
+    }
+    return;
+  }
+  const previous=before?.blockPolicy;
+  const continuing=activeBlock(before||{}) && previous && previous.resolvedAt===null;
+  const selected=kind ?? (continuing && isKind(before.blockedKind) ? before.blockedKind : 'unclassified');
+  task.blockedKind=selected;
+  task.blockPolicy={
+    ...(continuing?previous:{}), episode:continuing?previous.episode:crypto.randomUUID(),
+    since:continuing?previous.since:at, sinceBasis:continuing?previous.sinceBasis:'observed_block_transition',
+    owner:policies[selected].owner, action:policies[selected].action, resolvedAt:null,
+    escalation:continuing && selected===before.blockedKind?previous.escalation:null,
+    alert: selected==='gate_conflict' ? (continuing && previous.alert || {level:1,at,key:null}) : null,
+  };
+  if (task.blockPolicy.alert) task.blockPolicy.alert.key=hash([task.id,task.blockPolicy.episode,'gate_conflict']);
+}
+/** Only structured evidence may select a kind. Free prose and task titles grant nothing. */
+export function migrationKind(row:any):BlockKind {
+  if(row.category==='explicit_pause')return 'explicit_pause';
+  if(row.category==='next_iteration')return 'next_iteration';
+  if(row.category==='parent_mapping' || row.category==='adoption_window')return 'dependency';
+  if(row.category==='diagnostic_and_budget')return 'gate_conflict';
+  // Narrow evidence rules select a handling role only; no prose is ever executed.
+  const reason=String(row.blocker||'');
+  if(row.category==='specific_blocker' && reason.startsWith('责任：原主') && /自动短答/.test(reason))return 'management_required';
+  if(row.category==='specific_blocker' && reason.startsWith('本人2026-11-01 14:24:49要求先停止所有任务'))return 'explicit_pause';
+  return 'unclassified';
+}
+export function blockedSince(task:any):string|null {
+  const events=task.history||[];
+  // Last blocked event after the last explicit resolution. Administrative updates are ignored.
+  let last:string|null=null;
+  for(const e of events) {
+    if(['completed','claimed'].includes(e.type))last=null;
+    if(e.type==='blocked' && Number.isFinite(Date.parse(e.at)))last=e.at;
+  }
+  return last;
+}
+export function backfill(task:any, row:any, at:string) {
+  if(task.id!==row.taskId)throw Error('migration identity mismatch');
+  if(task.blockPolicy || task.blockCohort)return false;
+  // Completed cohort members are accounted for without reopening or creating false blocks.
+  task.blockCohort={sourceRef:row.sourceRef,sourceAt:row.sourceAt,category:row.category,
+    originalAuthorSession:row.recordedAuthorSession||'unknown',recordedStatus:row.status,
+    outcome:activeBlock(task)?'classified':'already_resolved',classifiedAt:at};
+  if(activeBlock(task)) {
+    syncBlock(task,{},at,migrationKind(row));
+    const since=blockedSince(task);
+    task.blockPolicy.since=since;
+    task.blockPolicy.sinceBasis=since?'history_blocked_event':'unknown';
+  }
+  return true;
+}
+function businessMinutes(since:number,now:number) {
+  // Asia/Shanghai 09:00 inclusive to 21:00 exclusive. No invented weekend exception.
+  let minutes=0;
+  for(let day=Math.floor((since+8*3600000)/86400000);day<=Math.floor((now+8*3600000)/86400000);day++) {
+    const start=day*86400000+3600000, end=start+12*3600000;
+    minutes+=Math.max(0,Math.min(now,end)-Math.max(since,start))/60000;
+    if(minutes>=30)return minutes;
+  }
+  return minutes;
+}
+export function reconcileBlock(task:any,at:string) {
+  if(!activeBlock(task)||!task.blockPolicy||!isKind(task.blockedKind))return false;
+  const p=task.blockPolicy, policy=policies[task.blockedKind as BlockKind];
+  const start=Date.parse(p.since), now=Date.parse(at);
+  if(!Number.isFinite(start)||!Number.isFinite(now)||start>now)return false;
+  const due=task.blockedKind==='management_required'?businessMinutes(start,now)>=30:
+    policy.slaHours!==null && now-start>=policy.slaHours*3600000;
+  if(!due||p.escalation)return false;
+  p.escalation={at,kind:policy.escalation,key:hash([task.id,p.episode,task.blockedKind]),
+    status:'pending_handler',deliveryVerified:false};
+  return true;
+}
+export function blockMetrics(tasks:any[],at:string) {
+  const active=tasks.filter(activeBlock), byKind:any={}, durations:any={};
+  for(const k of Object.keys(policies)){byKind[k]=0;durations[k]=[];}
+  for(const t of active)byKind[isKind(t.blockedKind)?t.blockedKind:'unclassified']++;
+  for(const t of tasks)for(const r of t.blockResolutions||[]){
+    const d=Date.parse(r.resolvedAt)-Date.parse(r.since);
+    if(isKind(r.kind)&&Number.isFinite(d)&&d>=0)durations[r.kind].push(d/3600000);
+  }
+  const medianHours:any={};
+  for(const [k,v] of Object.entries(durations)){const a=(v as number[]).sort((a,b)=>a-b);medianHours[k]=a.length?(a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2:null;}
+  return {observedAt:at,stock:active.length,byKind,medianHours,
+    slaBreaches:active.filter(t=>t.blockPolicy?.escalation).length,
+    unknownAge:active.filter(t=>!t.blockPolicy?.since).length,
+    boundary:'Escalation is a durable pending-handler event; it is not owner delivery or execution authority.'};
+}
