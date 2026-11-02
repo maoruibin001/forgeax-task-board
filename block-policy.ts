@@ -134,6 +134,8 @@ export function handleBlock(task:any, all:any[], at:string):{changed:boolean,out
   const before=structuredClone(task), kind=task.blockedKind, now=Date.parse(at);
   const reopen=(outcome:string,detail:any)=>{
     task.status='ready';task.claim=null;task.assignee=null;
+    // The previous block reason belongs to the closed episode; a lingering reason keeps refill from picking it up.
+    if(task.blockedReason){(task.blockPolicy.previousReasons??=[]).push({reason:task.blockedReason,clearedAt:at,by:outcome});task.blockedReason=null;}
     syncBlock(task,before,at);
     const last=task.blockResolutions?.at(-1); if(last)Object.assign(last,{handler:outcome});
     return {changed:true,outcome,detail};

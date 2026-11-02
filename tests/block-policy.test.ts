@@ -59,10 +59,10 @@ test('dependency: ready only when every structured dependency is done; unknown s
 });
 test('author_unknown/needs_judgment: re-dispatch at most twice, then escalate to owner_decision; live lease untouched',()=>{
  for(const kind of ['author_unknown','needs_judgment']){
-  const t=blocked(kind,{claim:{agentId:'a',sessionId:'s',leaseUntil:'2026-11-02T00:30:00Z'}});
+  const t=blocked(kind,{blockedReason:'old reason',claim:{agentId:'a',sessionId:'s',leaseUntil:'2026-11-02T00:30:00Z'}});
   expect(handleBlock(t,[t],at).outcome).toBe(kind==='author_unknown'?'claim_live':'redispatched');
   if(kind==='author_unknown'){t.claim.leaseUntil='2026-10-31T00:00:00Z';expect(handleBlock(t,[t],at).outcome).toBe('redispatched');}
-  expect(t.status).toBe('ready');expect(t.claim).toBeNull();expect(t.blockRedispatch.count).toBe(1);expect(t.blockRedispatch.events[0].previousClaim.sessionId).toBe('s');
+  expect(t.status).toBe('ready');expect(t.claim).toBeNull();expect(t.blockedReason??null).toBeNull();expect(t.blockPolicy.previousReasons.at(-1).reason).toBe('old reason');expect(t.blockRedispatch.count).toBe(1);expect(t.blockRedispatch.events[0].previousClaim.sessionId).toBe('s');
   let b=structuredClone(t);t.status='blocked';syncBlock(t,b,at,kind as any);expect(handleBlock(t,[t],at).outcome).toBe('redispatched');expect(t.blockRedispatch.count).toBe(2);
   b=structuredClone(t);t.status='blocked';syncBlock(t,b,at,kind as any);
   const r=handleBlock(t,[t],at);expect(r.outcome).toBe('escalated_owner_decision');expect(t.status).toBe('blocked');expect(t.blockedKind).toBe('owner_decision');expect(t.blockRedispatch.escalatedFrom).toBe(kind);
