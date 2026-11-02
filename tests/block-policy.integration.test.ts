@@ -29,3 +29,19 @@ test('migration endpoint guards identity and revision, retains unknown author an
  const resolved=await call('/api/tasks/'+done.body.id+'/block-policy',{operation:'migrate',actorId:'fixture',expectedRevision:done.body.blockRevision,row:{taskId:done.body.id,category:'recorded_done',recordedAuthorSession:'unknown'}});
  expect(resolved.body.status).toBe('done');expect(resolved.body.blockCohort.originalAuthorSession).toBe('unknown');expect(resolved.body.blockCohort.outcome).toBe('already_resolved');
 });
+test('handle and record_handler operations are revision guarded and audited; blockedOn validated',async()=>{
+ const dep=await call('/api/tasks',{title:'D22 synthetic dep',test:true});
+ expect((await call('/api/tasks',{title:'bad',test:true,status:'blocked',blockedOn:['nope']})).status).toBe(400);
+ const a=await call('/api/tasks',{title:'D22 synthetic waits',test:true,status:'blocked',blockedKind:'dependency',blockedOn:[dep.body.id]});
+ expect(a.body.blockPolicy.dependsOn).toEqual([dep.body.id]);
+ const open=await call('/api/tasks/'+a.body.id+'/block-policy',{operation:'handle',actorId:'scheduler:d22-01',expectedRevision:a.body.blockRevision});expect(open.body.handlerOutcome).toBe('dependency_open');expect(open.body.status).toBe('blocked');
+ await call('/api/tasks/'+dep.body.id,{status:'done'},'PATCH');
+ const stale=await call('/api/tasks/'+a.body.id+'/block-policy',{operation:'handle',actorId:'scheduler:d22-01',expectedRevision:'old'});expect(stale.status).toBe(409);
+ const ok=await call('/api/tasks/'+a.body.id+'/block-policy',{operation:'handle',actorId:'scheduler:d22-01',expectedRevision:open.body.blockRevision});
+ expect(ok.body.handlerOutcome).toBe('dependency_satisfied');expect(ok.body.status).toBe('ready');expect(ok.body.history.at(-1).blockHandler.outcome).toBe('dependency_satisfied');expect(ok.body.history.at(-1).blockBefore.status).toBe('blocked');
+ const g=await call('/api/tasks',{title:'D22 synthetic gate',test:true,status:'blocked',blockedKind:'gate_conflict'});
+ const rec=await call('/api/tasks/'+g.body.id+'/block-policy',{operation:'record_handler',actorId:'scheduler:d22-01',expectedRevision:g.body.blockRevision,handler:{kind:'gate_conflict',status:'queued',ref:'communications:k'}});
+ expect(rec.body.blockPolicy.handler.status).toBe('queued');
+ const wrong=await call('/api/tasks/'+g.body.id+'/block-policy',{operation:'record_handler',actorId:'x',expectedRevision:rec.body.blockRevision,handler:{kind:'owner_decision',status:'queued'}});expect(wrong.status).toBe(409);
+ const c=await call('/api/tasks/'+g.body.id+'/claim',{agentId:'d22-fixture',sessionId:'fixture',process:'fixture',cwd:root});expect(c.body.blockPolicy.resolvedAt).not.toBeNull();
+});

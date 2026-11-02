@@ -15,9 +15,16 @@ export type BlockKind = keyof typeof policies;
 export const isKind=(x:unknown):x is BlockKind=>typeof x==='string' && Object.hasOwn(policies,x);
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 export function blockRevision(t:any) { return hash([t.id,t.status,t.updatedAt,t.blockedReason,t.blockedKind,t.blockPolicy,t.claim]); }
-export function activeBlock(t:any) {return !['done','cancelled'].includes(t.status) && (t.status==='blocked'||!!t.blockedReason);}
-export function validateKind(input:any) {return 'blockedKind' in input && !isKind(input.blockedKind) ? 'invalid blockedKind' : null;}
-export function syncBlock(task:any, before:any, at:string, kind?:BlockKind) {
+// Only the structured status is a block. A stale blockedReason on a claimed/ready row is history, not stock.
+export function activeBlock(t:any) {return t?.status==='blocked';}
+const UUID_RE=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export function validateDependsOn(input:any) {
+  if(!('blockedOn' in input))return null;
+  const v=input.blockedOn;
+  return Array.isArray(v)&&v.length<=50&&v.every((x:any)=>typeof x==='string'&&UUID_RE.test(x)) ? null : 'invalid blockedOn';
+}
+export function validateKind(input:any) {return 'blockedKind' in input && !isKind(input.blockedKind) ? 'invalid blockedKind' : validateDependsOn(input);}
+export function syncBlock(task:any, before:any, at:string, kind?:BlockKind, dependsOn?:string[]) {
   if (!activeBlock(task)) {
     if (task.blockPolicy?.resolvedAt===null) {
       task.blockResolutions=[...(task.blockResolutions||[]),{...task.blockPolicy,kind:task.blockedKind,resolvedAt:at}];
@@ -28,10 +35,16 @@ export function syncBlock(task:any, before:any, at:string, kind?:BlockKind) {
   const previous=before?.blockPolicy;
   const continuing=activeBlock(before||{}) && previous && previous.resolvedAt===null;
   const selected=kind ?? (continuing && isKind(before.blockedKind) ? before.blockedKind : 'unclassified');
+  // A legacy row that was already blocked before policy existed keeps its real age from history.
+  const legacy=!continuing && activeBlock(before||{}) && !previous;
+  const legacySince=legacy?blockedSince(before):null;
   task.blockedKind=selected;
   task.blockPolicy={
     ...(continuing?previous:{}), episode:continuing?previous.episode:crypto.randomUUID(),
-    since:continuing?previous.since:at, sinceBasis:continuing?previous.sinceBasis:'observed_block_transition',
+    since:continuing?previous.since:legacy?legacySince:at,
+    sinceBasis:continuing?previous.sinceBasis:legacy?(legacySince?'history_blocked_event':'unknown'):'observed_block_transition',
+    dependsOn:dependsOn ?? (continuing?previous.dependsOn:undefined),
+    handler:continuing && selected===before.blockedKind?previous.handler:undefined,
     owner:policies[selected].owner, action:policies[selected].action, resolvedAt:null,
     escalation:continuing && selected===before.blockedKind?previous.escalation:null,
     alert: selected==='gate_conflict' ? (continuing && previous.alert || {level:1,at,key:null}) : null,
@@ -111,4 +124,55 @@ export function blockMetrics(tasks:any[],at:string) {
     slaBreaches:active.filter(t=>t.blockPolicy?.escalation).length,
     unknownAge:active.filter(t=>!t.blockPolicy?.since).length,
     boundary:'Escalation is a durable pending-handler event; it is not owner delivery or execution authority.'};
+}
+
+const PRIORITY:any={urgent:0,high:1,normal:2,low:3};
+export const priorityRank=(t:any)=>PRIORITY[t?.priority]??4;
+/** Board-side deterministic handlers. No model, no send, no owner answer. */
+export function handleBlock(task:any, all:any[], at:string):{changed:boolean,outcome:string,detail?:any} {
+  if(!activeBlock(task)||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return {changed:false,outcome:'not_blocked'};
+  const before=structuredClone(task), kind=task.blockedKind, now=Date.parse(at);
+  const reopen=(outcome:string,detail:any)=>{
+    task.status='ready';task.claim=null;task.assignee=null;
+    syncBlock(task,before,at);
+    const last=task.blockResolutions?.at(-1); if(last)Object.assign(last,{handler:outcome});
+    return {changed:true,outcome,detail};
+  };
+  if(kind==='dependency'){
+    const explicit=Array.isArray(task.blockPolicy.dependsOn)&&task.blockPolicy.dependsOn.length>0;
+    const ids:string[]=explicit?task.blockPolicy.dependsOn:all.filter(x=>x.parentTaskId===task.id).map(x=>x.id);
+    if(!ids.length)return {changed:false,outcome:'dependency_source_unknown'};
+    const rows=ids.map(id=>all.find(x=>x.id===id));
+    if(rows.some(r=>!r))return {changed:false,outcome:'dependency_source_unknown'};
+    const open=rows.filter(r=>r.status!=='done');
+    if(open.length)return {changed:false,outcome:'dependency_open',detail:{open:open.map(r=>r.id).slice(0,20)}};
+    return reopen('dependency_satisfied',{basis:explicit?'blockedOn':'children',dependencies:ids.slice(0,50)});
+  }
+  if(kind==='author_unknown'||kind==='needs_judgment'){
+    // A live (or, for author_unknown, recently expired) lease keeps the original author in charge.
+    const grace=kind==='author_unknown'?24*3600000:0;
+    if(task.claim){const lease=Date.parse(task.claim.leaseUntil);if(!Number.isFinite(lease)||lease+grace>now)return {changed:false,outcome:'claim_live'};}
+    const counter=task.blockRedispatch||{count:0,events:[]};
+    if(counter.count>=2){
+      syncBlock(task,before,at,'owner_decision');
+      task.blockRedispatch={...counter,escalatedAt:at,escalatedFrom:kind};
+      return {changed:true,outcome:'escalated_owner_decision',detail:{redispatches:counter.count,from:kind}};
+    }
+    // Author history stays in task.history (claimed/released events keep sessionId); the counter records who was released.
+    task.blockRedispatch={count:counter.count+1,events:[...counter.events,{at,kind,episode:task.blockPolicy.episode,
+      previousClaim:task.claim?{agentId:task.claim.agentId,sessionId:task.claim.sessionId??'unknown'}:null}].slice(-10)};
+    return reopen('redispatched',{count:counter.count+1,kind});
+  }
+  return {changed:false,outcome:'no_board_handler'};
+}
+const RECORDABLE=['owner_decision','gate_conflict','management_required'];
+const HANDLER_STATUS=['submitted','queued','linked','deferred','failed','no_source'];
+export function recordHandler(task:any, input:any, at:string):string|null {
+  if(!activeBlock(task)||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return 'not_blocked';
+  if(!input||input.kind!==task.blockedKind||!RECORDABLE.includes(input.kind))return 'handler kind must match current blockedKind';
+  if(!HANDLER_STATUS.includes(input.status))return 'invalid handler status';
+  if(input.ref!==undefined&&(typeof input.ref!=='string'||input.ref.length>300))return 'invalid handler ref';
+  task.blockPolicy.handler={kind:input.kind,status:input.status,ref:input.ref??null,episode:task.blockPolicy.episode,at,
+    deliveryVerified:false,executionAuthorized:false};
+  return null;
 }
