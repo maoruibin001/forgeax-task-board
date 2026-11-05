@@ -13,7 +13,7 @@ export function agentView(tasks:any[],q:URLSearchParams,at:string,requiredTag:st
  const selected=get('fields',defaults.join(',')).split(',');if(selected.some(k=>!fields.includes(k))||new Set(selected).size!==selected.length)return fail('invalid_fields');
  const metric=get('metric'),priority=get('priority'),date=get('date'),tz=get('timeZone','Asia/Shanghai');
  if(!['','inbox','ready','claimed','blocked','done','cancelled','verified','pending','failed','insufficient','invalidated'].includes(metric)||!['','urgent','high','normal','low','p0p1'].includes(priority)||!['','today','overdue'].includes(date))return fail('invalid_filter');
- let day:(d:string)=>string;try{const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:tz});day=d=>fmt.format(new Date(d));day(at);}catch{return fail('invalid_timezone');}
+ let day:(d:string)=>string;try{const fmt=new Intl.DateTimeFormat('en-CA',{timeZone:tz});day=d=>Number.isFinite(Date.parse(d))?fmt.format(new Date(d)):'';day(at);}catch{return fail('invalid_timezone');}
  const lower=(v:any)=>String(v??'').trim().toLowerCase();
  const has=(xs:any[],s:string)=>!s||(xs||[]).some(x=>lower(x)===lower(s));
  const population=tasks.filter(t=>has(t.tags,requiredTag||'')&&(get('includeTests','0')==='1'||!isTestTask(t))&&(get('includeArchives','0')==='1'||!isArchivedTask(t)));
