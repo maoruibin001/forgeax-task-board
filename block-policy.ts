@@ -218,7 +218,7 @@ export function stageView(task:any,all:any[],at:string) {
    target.status==='ready'&&!target.claim&&!target.blockedReason&&target.tags?.includes('iter-current')
     &&(!target.dependencies||Array.isArray(target.dependencies)&&target.dependencies.every((d:any)=>d?.satisfied===true))?'eligible':'waiting_prerequisites';
  }
- if(h.state==='capacity_wait'){prerequisiteState=status;status='capacity_wait';}
+ if(['capacity_wait','admission_wait'].includes(h.state)){prerequisiteState=status;status=h.state;}
  return {taskId:task.id,blockRevision:blockRevision(task),handoffId:h.id,state:status,prerequisiteState,
    nextStage:h.spec.nextStage,responsible:h.spec.responsible,targetTaskId:h.spec.targetTaskId,
    test:task.test===true,candidateSha256:h.spec.candidateSha256,
@@ -227,24 +227,27 @@ export function stageView(task:any,all:any[],at:string) {
 }
 export function claimStage(task:any,all:any[],input:any,at:string):string|null {
  const v=stageView(task,all,at),h=task.blockPolicy?.handoff;
- if(!v||v.handoffId!==input.handoffId||!(v.state==='eligible'||v.state==='capacity_wait'&&v.prerequisiteState==='eligible'))return 'stage_not_eligible';
+ if(!v||v.handoffId!==input.handoffId||!(v.state==='eligible'||['capacity_wait','admission_wait'].includes(v.state)&&v.prerequisiteState==='eligible'))return 'stage_not_eligible';
  if(input.consumerId!=='canonical-runtime')return 'unsupported_consumer';
  h.state='handling';h.consumer={id:input.consumerId,at,cause:v.cause};return null;
 }
 export function stageReceipt(task:any,input:any,at:string):string|null {
  const h=task.blockPolicy?.handoff,r=input.receipt;
  if(!h||h.id!==input.handoffId||h.consumer?.id!==input.consumerId)return 'same_consumer_and_handoff_required';
- if(!r||!['capacity_wait','dispatch_unknown','awaiting_first_action','first_action_confirmed','blocked'].includes(r.state))return 'invalid_receipt';
+ if(!r||!['admission_wait','capacity_wait','dispatch_unknown','awaiting_first_action','first_action_confirmed','blocked'].includes(r.state))return 'invalid_receipt';
  if(h.state==='first_action_confirmed')return 'already_consumed';
- if(r.state==='capacity_wait'){
-  const p=r.capacityWait,old=h.receipt||{};
+ if(['capacity_wait','admission_wait'].includes(r.state)){
+  const p=r.state==='admission_wait'?r.admissionWait:r.capacityWait,old=h.receipt||{};
   if(!p||p.source!=='original_refill_locked_admission'||p.noEffect!==true||p.reservationAttempted!==false
     ||p.handoffId!==h.id||p.taskId!==h.spec.targetTaskId||p.eventId!=='stage:'+h.id
     ||!['taskId','eventId','version','kind'].every(k=>p.cause?.[k]===h.consumer.cause?.[k])
-    ||!Number.isInteger(p.target)||p.target<=0||!Number.isInteger(p.occupied)||p.occupied<p.target
+    ||!Number.isInteger(p.target)||p.target<=0||!Number.isInteger(p.occupied)||p.occupied<0
+    ||r.state==='capacity_wait'&&p.occupied<p.target
+    ||r.state==='admission_wait'&&(p.occupied>=p.target||p.noEffectReason!=='settled_episode_suppressed'
+       ||p.legacyRecovery!==true||!(/^[a-f0-9]{64}$/).test(p.terminalAttemptKey)||!(/^[a-f0-9]{64}$/).test(p.taskEpisode))
     ||!Number.isFinite(p.observedAt)||p.observedAt<Date.parse(h.consumer.at)/1000||p.observedAt>Date.parse(at)/1000
     ||r.operationKey||r.claim||r.firstAction||old.operationKey||old.claim||old.firstAction
-    ||!['handling','capacity_wait','dispatch_unknown'].includes(h.state)
+    ||!['handling','capacity_wait','admission_wait','dispatch_unknown'].includes(h.state)
     ||h.state==='dispatch_unknown'&&(p.legacyRecovery!==true||h.exception?.reason!=='original_attempt_missing_or_ambiguous'))return 'no_effect_capacity_proof_required';
  }
 
@@ -253,7 +256,7 @@ export function stageReceipt(task:any,input:any,at:string):string|null {
  const claim=r.claim?Object.fromEntries(['agentId','sessionId','process','cwd'].map(k=>[k,String(r.claim[k]??'').slice(0,800)])):null;
  const first=r.firstAction?{turnId:String(r.firstAction.turnId??'').slice(0,200),eventId:String(r.firstAction.eventId??'').slice(0,200),at:r.firstAction.at}:null;
  h.state=r.state;h.receipt={state:r.state,operationKey:typeof r.operationKey==='string'?r.operationKey.slice(0,200):null,claim,
-   firstAction:first,capacityWait:r.state==='capacity_wait'?structuredClone(r.capacityWait):null,observerRef:typeof r.observerRef==='string'?r.observerRef.slice(0,300):null,at,executionAuthorized:false,attestation:'producer_recorded_not_board_authenticated'};
+   firstAction:first,capacityWait:r.state==='capacity_wait'?structuredClone(r.capacityWait):null,admissionWait:r.state==='admission_wait'?structuredClone(r.admissionWait):null,observerRef:typeof r.observerRef==='string'?r.observerRef.slice(0,300):null,at,executionAuthorized:false,attestation:'producer_recorded_not_board_authenticated'};
  h.exception=r.state==='blocked'||r.state==='dispatch_unknown'?{responsible:h.spec.responsible,
    reason:typeof r.reason==='string'?r.reason.slice(0,200):'consumer_unknown',at,escalateVia:'existing_task_block_policy'}:null;
  return null;
@@ -262,7 +265,7 @@ export function stageReceipt(task:any,input:any,at:string):string|null {
 export function reconcileStage(task:any,all:any[],at:string):boolean {
  const v=stageView(task,all,at),h=task.blockPolicy?.handoff;if(!v||!h)return false;
  if(['first_action_confirmed','cancelled','handling','dispatch_unknown','awaiting_first_action'].includes(h.state))return false;
- const gate=v.state==='capacity_wait'?v.prerequisiteState:v.state;
+ const gate=['capacity_wait','admission_wait'].includes(v.state)?v.prerequisiteState:v.state;
  const overdue=Date.parse(at)-Date.parse(h.spec.registeredAt)>300000;
  const exception=overdue&&gate!=='eligible'?{responsible:h.spec.responsible,reason:gate,
    at:h.exception?.at??at,escalateVia:'existing_task_block_policy'}:null;
