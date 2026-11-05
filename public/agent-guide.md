@@ -141,3 +141,100 @@ curl -fsS --user "$TASK_BOARD_USER:$TASK_BOARD_PASSWORD" \
 
 
 完整交付元数据来源：先查机器指南 `taskQueries.deliveryMetadata` 能力，存在才读取 `/api/tasks?view=delivery-metadata&projectSlug=persona&test=0&limit=100&cursor=0`。原store有界投影包括canonical生命周期事件id/at、completedAt、AC/结果证据存在性和正常独核状态。后页须同snapshot/total/partition、固定筛选与limit、唯一ID读齐全部；缺页、变化、相关omissions、超界或不支持时源unknown，不返回部分分母，不退回全量/N+1。最多2000行/100项每页/8MiB每页；不认证证据真实性，不覆盖未登记历史或掉棒分类。详见docs/api.md的完整字段与错误合同。
+
+
+# Normal UI to API coverage
+
+All endpoints share normal server authentication and REQUIRED_TAG boundary.
+Agent read projection adds bounded access; it does not install another task store.
+
+| Human-visible capability | Normal API | Semantics |
+|---|---|---|
+| Main tasks, children, direction containers | agent-view; tasks/:id | parentTaskId/subtasks/original IDs; children do not change parent status |
+| Task pools, combined search/priority/tag/person/project/date | agent-view | exact tag/person, resource text search, explicit timezone; tests/archive opt-in |
+| Counts, done vs verified, valid claims | agent-view summary.metrics/global | same taskMetrics as UI; lease is not live execution |
+| Partial progress, container exclusions | summary.partialProgress | same UI selector; unaccepted100 separate, missing stays unknown |
+| Source adoption stage and original evidence | summary.sourceStages; fields=tags,resources | source labels do not mean done/runtime/acceptance |
+| Ready-child pool, outside-filter counts | summary.readyChildren | original child IDs via parentTaskId/status; no dependency clearance inferred |
+| Human collaborators/people | people; agent-view fields=people | not the current agent lease |
+| Current holder and most recent execution | fields=claim,assignee; tasks/:id | author must be supported by original history/resources; unknown not guessed |
+| Claim lease and progress/first-action reports | tasks/:id; agent-view projection | full process/cwd available when claim projected |
+| Per-item acceptance and independent verification | tasks/:id + verification | separate from status; original expectedBasis required |
+| Requirements, bugs, artifacts, notes | tasks/:id/resources; fields=resources | read attribution; create/delete via existing lifecycle |
+| Blocking classification/role/SLA/escalation | fields=blockedKind,blockPolicy; block-metrics | pending handler does not prove owner delivery |
+| Persistent next-stage handoffs and receipts | stage-handoffs; tasks/:id/block-policy | blockPolicy guide advertises four operations; expectedRevision/claim guarded |
+| Current task history | tasks/:id history | recorded events, not proof of complete legacy changes/deletions |
+| Durable changes/deletions/time query/history page | companion c83 /api/task-changes + coverage | integration pending until advertised and normally loaded; no duplicate writer |
+| Daily task reminder / realtime updates | events (SSE), events/ws | notification only; no replay guarantee before c83 integration |
+| Normal server identity/session/scope | api/session; discovery; agent-guide | runtime worker outcome outside Board is not fabricated from a PID or claim |
+
+## Bounded list contract
+
+GET /api/agent-view accepts limit 1..100, cursor integer, snapshot, fields, tag,
+person, projectSlug, search, priority, metric, date, timeZone, includeTests=0|1,
+includeArchives=0|1. Status filtering uses metric, including inbox/ready/blocked/
+done/claimed/cancelled and verification stages. Query errors return 400 with a
+stable error; source changes409; response limit413. All pages use a canonical
+query+source+summary digest, stable ID order and consistent total. Every page
+contains sourceAt, sourceUpdatedAt, partition, total, snapshot, summary, items,
+next_cursor. GETs do not record progress or refresh work evidence timestamps.
+
+Existing full /api/board, /api/tasks, summary, tags, people and recent routes keep
+their legacy behavior. /api/tasks?view=workbench and delivery-metadata remain
+separate existing contracts; their fields and default partitions are unchanged.
+
+
+
+
+Start at `/.well-known/forgeax-task-board`, follow `machineGuide`, then use
+`GET /api/agent-view?limit=20&fields=id,title,status,claim` for bounded UI-equivalent
+reads. Add exact `tag`, `person`, `projectSlug`, `priority` (including `p0p1`),
+`metric` (status or verification), free `search`, and `date=today|overdue`.
+Specify `timeZone` for browser-date parity (default Asia/Shanghai). Tests and
+archived-YYYYMMDD records are excluded by default; opt in explicitly.
+
+Preserve `snapshot` and all filters/projection on following `next_cursor` pages.
+409 `source_snapshot_changed`: discard the incomplete result and start at cursor 0.
+Never publish a partial denominator. Summary uses the same UI selector functions
+and includes selected/global counts, original-ticket source stages, partial
+progress and ready-child queue counts. `sourceAt` is observation time, not work.
+Unknown projected values are null; omitted fields were not requested. Max 100
+rows and 1MiB per response; 413 means narrow fields, not download the full board.
+Detail, history, author evidence, resources and stage receipts remain available
+from `GET /api/tasks/<id>`; a last claimant is not necessarily the author.
+
+Use explicit actual `actorId` for PATCH/create/resources, and actual `agentId` for
+claim/progress/renew/release/complete. Existing historical `human` defaults do not
+prove owner identity. Records/claims do not start a process or grant model,
+spending, external send, service maintenance or owner-decision authority.
+
+```sh
+curl -fsS 'http://localhost:19080/api/agent-view?tag=iter-current&metric=blocked&limit=20&fields=id,title,blockedKind,claim'
+curl -fsS 'http://localhost:19080/api/tasks/TASK_ID'
+curl -fsS -X POST 'http://localhost:19080/api/tasks/TASK_ID/claim' -H 'Content-Type: application/json' -d '{"agentId":"ACTUAL_AGENT","sessionId":"ACTUAL_SESSION","process":"ACTUAL_PROCESS","cwd":"ACTUAL_CWD","note":"Source and first planned action"}'
+```
+
+Read claim back, perform a real first action, then report it. Renew before expiry.
+POST `progress` with `{agentId,progress,note}`; blocked reports also set
+`status:blocked,blockedKind`. POST `renew` with `{agentId,note}`. POST `release`
+with `{agentId,note}` returns ready; retain a real block via normal PATCH after
+release when necessary. POST `complete` with `{agentId,result}` only after actual
+acceptance; pending/failed AC returns 409. Independent verification is a separate
+POST `verification` with current `expectedBasis`, reviewer and evidence.
+
+Writes currently have no general Idempotency-Key deduplication. Do not retry an
+unknown create/resource/claim/write blindly: GET the original task/history,
+reconcile the actual result, and resume only if no effect is established. A 409
+claim conflict means another holder; do not steal/release it. Block-policy and
+stage operations require the current `blockRevision` and their own claim/cause
+contract; reread on conflict, never reuse a stale snapshot as authority.
+
+`/api/events` (SSE) and `/api/events/ws` (same-origin WS) are notifications, not
+complete durable audit replay; reconnect then reread the snapshot. The companion
+c83 task owns `/api/task-changes` and `/api/task-changes/coverage`: planned schema1,
+RFC3339 zone required for start/end, half-open [start,end), optional bounds,
+sequence/watermark pagination and explicit legacy coverage. Until its normal
+adoption is advertised by agent-guide, do not interpret the legacy catch-all
+HTTP200 as this API or assume deletion audit/history coverage.
+
+See [API coverage table](docs/agent-coverage.md) and [full API reference](docs/api.md).

@@ -1,3 +1,4 @@
+import {agentView} from './agent-view';
 import {syncBlock, validateKind, blockRevision, backfill, reconcileBlock, blockMetrics, handleBlock, recordHandler, registerStage, stageView, claimStage, stageReceipt, reconcileStage} from './block-policy';
 import {progressState, progressChange, latestMeaningfulProgress} from './progress-events';
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
@@ -257,6 +258,7 @@ function agentGuide(url: URL) {
     authentication: { api: credentialsConfigured() ? 'HTTP Basic' : 'none', browser: credentialsConfigured() ? 'form login + HttpOnly session cookie' : 'none', credentials: 'obtain out of band from the board owner' },
     discovery: `${origin}/.well-known/forgeax-task-board`, documentation: `${origin}/agent-guide.md`, machineGuide: `${origin}/api/agent-guide`,
     taskQueries: {
+      agentView:{path:'/api/agent-view',schemaVersion:1,maxLimit:100,maxBytes:1048576,fields:'comma-separated allowlisted fields; omitted fields absent, unknown values null',snapshot:'Keep query fixed and pass snapshot with next_cursor; 409 reread from page zero'},
       boardSnapshot: '/api/board',
       boardSnapshotSemantics: 'Atomic authorized-instance snapshot with sourceAt and main/child tasks; browser filters apply to each task. A valid claim is a lease, not proof of live execution.',
       readyMainTasks: '/api/tasks?status=ready&topLevel=true',
@@ -277,6 +279,9 @@ function agentGuide(url: URL) {
       'Report progress and renew the lease before it expires.',
       'Finish with complete, or explicitly block/release the task.',
     ],
+    coverageDocumentation:'/agent-guide.md#normal-ui-to-api-coverage',
+    historyIntegration:{ownerTask:'c83df907-e268-45d2-9578-c2eccb6aef5e',status:'pending_normal_adoption',plannedQuery:'/api/task-changes',plannedCoverage:'/api/task-changes/coverage',time:'RFC3339 zone, [start,end), optional bounds; do not use before normal capability advertisement'},
+    writeRetry:{genericIdempotency:false,unknown:'GET original task/history before retry; no blind create/resource replay',claimConflict:'409 do not steal; read current holder'},
     peopleSemantics: 'people[] contains human collaborators/owners; claim contains the single active AI lease holder.',
   };
 }
@@ -293,6 +298,7 @@ async function handler(req: Request): Promise<Response> {
     const stream = new ReadableStream({ start(controller) { clients.add(controller); controller.enqueue(`data: ${JSON.stringify({ type: 'connected' })}\n\n`); }, cancel(controller) { clients.delete(controller); } });
     return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' } });
   }
+  if(url.pathname==='/api/agent-view' && req.method==='GET'){const page=agentView(tasks.filter(t=>hasTag(t,REQUIRED_TAG)).map(boardTask),url.searchParams,now(),REQUIRED_TAG||null);return json(page.body,page.status);}
   if (url.pathname === '/api/board' && req.method === 'GET') {
     return json({ sourceAt: now(), requiredTag: REQUIRED_TAG || null,
       tasks: tasks.filter(task => hasTag(task, REQUIRED_TAG)).sort(compareTasks).map(boardTask) });

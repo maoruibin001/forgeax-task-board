@@ -180,3 +180,12 @@ items仅含工作台原列表投影所需身份、状态、时间、标签、有
 contentRevision为该行投影和omissions摘要；snapshot包含全部有序ID/投影/omissions与partition，包括原事件ID，能识别同毫秒追加；不含仅更新时间、progress/renewed正文或observedAt。只改变非空结果/证据正文且无独核依据变化时不影响存在性投影。scope、筛选、limit必须保持不变；每页必须同snapshot/total/partition，唯一ID读齐total且next_cursor终止、校验schema与omissions后才可发布分母。有相关omission、409变化、缺页、重复ID、截断、错误或旧服务不支持时视源unknown，不公布部分数量、不盲重试。
 
 limit 1..100，cursor为相同limit的页边界（后页必带snapshot）；最多2000行，每页8MiB，发第一页前预检全部页字节上限，超界413无items，身份缺失/重复422，错页400，内容/partition变化409。分母只覆盖当前保留的配置任务库，不覆盖未登记的desktop-main历史、可信掉棒分类、gate ledger、判断cohort或本人验收。observedAt只是观测时间，不是事件revision。
+
+## Agent UI-equivalent bounded view (987)
+
+`GET /api/agent-view` exposes combined UI filters, field projection and same-source
+summary without downloading full descriptions/history. See AGENTS.md and
+[coverage table](agent-coverage.md) for defaults, filters, paging/error examples,
+unknowns and lifecycle retry rules. Machine discovery: agent-guide.taskQueries.agentView.
+Historical time-window changes/deletion audit belongs to companion c83; until
+advertised in the normal guide it remains unavailable, not an HTTP200 fallback.
