@@ -12,7 +12,7 @@ afterAll(async()=>{child?.kill('SIGTERM');await child?.exited;await rm(dir,{recu
 
 test('normal agent view advertises bounded capability and uses explicit test partition without mutating source',async()=>{
  const t=(await call('/api/tasks',{title:'API fixture',test:true,projectSlug:'persona',tags:['api-fixture'],people:['Alice'],actorId:'api-test'})).body;
- const before=(await call('/api/tasks/'+t.id)).body;
+ const before=(await call('/api/tasks/'+t.id)).body;expect(before.history.find((e:any)=>e.type==='created').actor).toBe('api-test');
  const guide=(await call('/api/agent-guide')).body;expect(guide.taskQueries.agentView.schemaVersion).toBe(1);
  const page=await call('/api/agent-view?includeTests=1&tag=api-fixture&person=alice&fields=id,title&limit=1');expect(page.status).toBe(200);expect(page.body.total).toBe(1);expect(page.body.items).toEqual([{id:t.id,title:'API fixture'}]);
  expect((await call('/api/agent-view?tag=api-fixture')).body.total).toBe(0);

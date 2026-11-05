@@ -102,7 +102,7 @@ function makeTask(input: Partial<Task> & Pick<Task, 'title'>): Task {
   const t = now();
   const task = { test: input.test === true, id: crypto.randomUUID(), title: input.title, description: input.description ?? '', status: input.status ?? 'ready', priority: input.priority ?? 'normal', createdAt: input.createdAt ?? t, updatedAt: t, deadline: input.deadline ?? null, tags: normalizeTags(input.tags), people: normalizePeople(input.people), projectSlug: input.projectSlug ?? '', assignee: input.assignee ?? null, claim: input.claim ?? null, parentTaskId: normalizeParentId(input.parentTaskId), resources: normalizeResources(input.resources), acceptanceCriteria: parseAcceptance(input.acceptanceCriteria ?? []).criteria, completedAt: null, completedBy: null, result: input.result ?? '', blockedReason: String(input.blockedReason ?? ''), progress: input.progress ?? 0, history: input.history ?? [] } as Task;
   syncBlock(task, {}, t, input.blockedKind, input.blockedOn);
-  task.history.push({ id: crypto.randomUUID(), type: 'created', at: t, actor: 'human' });
+  task.history.push({ id: crypto.randomUUID(), type: 'created', at: t, actor: String((input as any).actorId || 'human') });
   return task;
 }
 
