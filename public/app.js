@@ -95,9 +95,16 @@ function renderReadyQueue(list) {
   $('#toggle-ready').textContent = state.readyExpanded ? `收起清单（共 ${queue.selected.length} 项）` : `展开全部 ${queue.selected.length} 项（当前展示 ${shown.length} 项）`;
   $('#toggle-ready').setAttribute('aria-expanded', String(state.readyExpanded));
 }
+function stageMarkup(t) {
+  const h=t.blockPolicy?.handoff;if(!h)return '';
+  const names={source_adoption:'源码采用',normal_acceptance:'正常验收',implementation:'继续实现'};
+  const owners={workbench:'工作台采用窗口',product:'产品采用窗口',execution:'原执行责任链'};
+  const states={waiting_source_terminal:'等当前阶段交付',waiting_prerequisites:'等前提满足',eligible:'可接棒',handling:'已登记接棒消费',dispatch_unknown:'派遣结果待对账',awaiting_first_action:'等真实首动作',first_action_confirmed:'领取与首动作已关联',awaiting_original_session:'等原会话接续',blocked_source_gate:'原阶段门禁未通过',blocked_target_gate:'下一阶段门禁未通过',blocked:'接棒受阻'};
+  return `<div class="stage-handoff"><strong>下一阶段：${esc(names[h.spec?.nextStage]||'待核')}</strong><span>负责人：${esc(owners[h.spec?.responsible]||'待核')} · ${esc(states[h.state]||'待核')}</span>${h.exception?`<strong class="danger-text">接棒异常待${esc(owners[h.exception.responsible]||'原责任人')}处理</strong>`:''}<small>发送、接收、处理与实际执行分别留证。</small></div>`;
+}
 function progressMarkup(t) {
   const report = t.latestReport;
-  return `<div class="task-progress">${report ? `<strong>${report.progress === undefined ? esc(labels[t.status] || t.status) : `已记录进度 ${esc(report.progress)}%`}</strong><span>${esc(report.note || '未填写进展说明')}</span><small>报告于 ${formatDate(report.at)}</small>` : '<strong>尚无本次进展报告</strong>'}<small>任务更新 ${formatDate(t.updatedAt)}</small>${t.claim ? `<small>领取于 ${formatDate(t.claim.claimedAt)} · 租约至 ${formatDate(t.claim.leaseUntil)}</small>` : ''}${t.status === 'blocked' ? `<span class="danger-text">阻塞：${esc(t.blockedReason)}</span><span>分类：${esc(t.blockedKind || 'unclassified')} · 处理角色：${esc(t.blockPolicy?.owner || 'unknown')}</span>${t.blockPolicy?.alert ? '<strong class="danger-text">一级门禁告警 · 待处理</strong>' : ''}${t.blockPolicy?.escalation ? `<strong class="danger-text">SLA 已升级：${esc(t.blockPolicy.escalation.kind)} · ${formatDate(t.blockPolicy.escalation.at)}</strong><small>处理事件已登记；本人送达与实际解卡尚未确认。</small>` : ''}` : ''}</div>`;
+  return `<div class="task-progress">${report ? `<strong>${report.progress === undefined ? esc(labels[t.status] || t.status) : `已记录进度 ${esc(report.progress)}%`}</strong><span>${esc(report.note || '未填写进展说明')}</span><small>报告于 ${formatDate(report.at)}</small>` : '<strong>尚无本次进展报告</strong>'}<small>任务更新 ${formatDate(t.updatedAt)}</small>${t.claim ? `<small>领取于 ${formatDate(t.claim.claimedAt)} · 租约至 ${formatDate(t.claim.leaseUntil)}</small>` : ''}${t.status === 'blocked' ? `<span class="danger-text">阻塞：${esc(t.blockedReason)}</span><span>分类：${esc(t.blockedKind || 'unclassified')} · 处理角色：${esc(t.blockPolicy?.owner || 'unknown')}</span>${t.blockPolicy?.alert ? '<strong class="danger-text">一级门禁告警 · 待处理</strong>' : ''}${t.blockPolicy?.escalation ? `<strong class="danger-text">SLA 已升级：${esc(t.blockPolicy.escalation.kind)} · ${formatDate(t.blockPolicy.escalation.at)}</strong><small>处理事件已登记；本人送达与实际解卡尚未确认。</small>` : ''}` : ''}${stageMarkup(t)}</div>`;
 }
 function childSummary(parent, matched) {
   const children = population().filter(t => t.parentTaskId === parent.id);

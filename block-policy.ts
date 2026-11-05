@@ -40,7 +40,7 @@ export function syncBlock(task:any, before:any, at:string, kind?:BlockKind, depe
   const legacySince=legacy?blockedSince(before):null;
   task.blockedKind=selected;
   task.blockPolicy={
-    ...(continuing?previous:{}), episode:continuing?previous.episode:crypto.randomUUID(),
+    ...(continuing?previous:{}), ...(task.blockPolicy?.handoff?{handoff:task.blockPolicy.handoff}:{}), episode:continuing?previous.episode:crypto.randomUUID(),
     since:continuing?previous.since:legacy?legacySince:at,
     sinceBasis:continuing?previous.sinceBasis:legacy?(legacySince?'history_blocked_event':'unknown'):'observed_block_transition',
     dependsOn:dependsOn ?? (continuing?previous.dependsOn:undefined),
@@ -177,4 +177,79 @@ export function recordHandler(task:any, input:any, at:string):string|null {
   task.blockPolicy.handler={kind:input.kind,status:input.status,ref:input.ref??null,episode:task.blockPolicy.episode,at,
     deliveryVerified:false,executionAuthorized:false};
   return null;
+}
+
+/** D22-02 phase handoff in the ORIGINAL policy record, never an execution grant. */
+const stageHash=(x:any)=>hash(x);
+const hardStage=(t:any)=>['owner_decision','gate_conflict','explicit_pause','next_iteration'].includes(t.blockedKind)
+ || (t.tags||[]).some((x:string)=>x==='iter-next'||x==='expired-by-owner'||x.startsWith('archived-'));
+export function registerStage(task:any,input:any,at:string):string|null {
+ const s=input.stage,c=task.claim,e=input.expectedClaim;
+ if(task.status!=='claimed'||!c||!e||!['agentId','sessionId','process','cwd'].every(k=>c[k]===e[k])
+   ||input.actorId!==c.agentId||Date.parse(c.leaseUntil)<=Date.parse(at))return 'fresh_author_claim_required';
+ if(!s||!UUID_RE.test(s.targetTaskId)||!['workbench','product','execution'].includes(s.responsible)
+   ||!['source_adoption','normal_acceptance','implementation'].includes(s.nextStage)
+   ||typeof s.candidateSha256!=='string'||!/^[a-f0-9]{64}$/.test(s.candidateSha256)
+   ||!Array.isArray(s.resourceIds)||!s.resourceIds.length||s.resourceIds.length>10
+   ||s.resourceIds.some((id:string)=>!task.resources?.some((r:any)=>r.id===id)))return 'structured_candidate_and_existing_evidence_required';
+ const spec={targetTaskId:s.targetTaskId,responsible:s.responsible,nextStage:s.nextStage,
+   candidateSha256:s.candidateSha256,resourceIds:[...s.resourceIds].sort(),
+   author:{...e},registeredAt:at,sourceTaskId:task.id};
+ const existing=task.blockPolicy?.handoff;
+ if(existing&&!['first_action_confirmed','cancelled'].includes(existing.state))return 'stage_already_registered_reconcile_original';
+ const id=stageHash([task.id,task.history?.at(-1)?.id,spec]);
+ task.blockPolicy={...(task.blockPolicy||{resolvedAt:at}),handoff:{id,spec,state:'waiting_source_terminal',
+   receipt:null,exception:null,executionAuthorized:false}};
+ return null;
+}
+export function stageView(task:any,all:any[],at:string) {
+ const h=task.blockPolicy?.handoff;if(!h)return null;
+ const target=all.find(t=>t.id===h.spec.targetTaskId);
+ const terminals=(task.history||[]).filter((e:any)=>['blocked','released','completed'].includes(e.type)
+   &&e.actor===h.spec.author.agentId&&Date.parse(e.at)>=Date.parse(h.spec.registeredAt));
+ const cause=terminals.at(-1);
+ let status=h.state;
+ if(!['handling','dispatch_unknown','awaiting_first_action','first_action_confirmed','cancelled','blocked'].includes(status)) {
+  status=!cause?'waiting_source_terminal':hardStage(task)?'blocked_source_gate':
+   !target||target.projectSlug!=='persona'||(target.test===true)!==(task.test===true)?'target_unavailable':hardStage(target)?'blocked_target_gate':
+   target.id===task.id?'awaiting_original_session':
+   target.status==='ready'&&!target.claim&&!target.blockedReason&&target.tags?.includes('iter-current')
+    &&(!target.dependencies||Array.isArray(target.dependencies)&&target.dependencies.every((d:any)=>d?.satisfied===true))?'eligible':'waiting_prerequisites';
+ }
+ return {taskId:task.id,blockRevision:blockRevision(task),handoffId:h.id,state:status,
+   nextStage:h.spec.nextStage,responsible:h.spec.responsible,targetTaskId:h.spec.targetTaskId,
+   test:task.test===true,candidateSha256:h.spec.candidateSha256,
+   cause:cause?{taskId:task.id,eventId:cause.id,version:stageHash(cause),kind:cause.type}:null,
+   handlingAt:h.consumer?.at?Date.parse(h.consumer.at)/1000:null,receipt:h.receipt,exception:h.exception,executionAuthorized:false};
+}
+export function claimStage(task:any,all:any[],input:any,at:string):string|null {
+ const v=stageView(task,all,at),h=task.blockPolicy?.handoff;
+ if(!v||v.handoffId!==input.handoffId||v.state!=='eligible')return 'stage_not_eligible';
+ if(input.consumerId!=='canonical-runtime')return 'unsupported_consumer';
+ h.state='handling';h.consumer={id:input.consumerId,at,cause:v.cause};return null;
+}
+export function stageReceipt(task:any,input:any,at:string):string|null {
+ const h=task.blockPolicy?.handoff,r=input.receipt;
+ if(!h||h.id!==input.handoffId||h.consumer?.id!==input.consumerId)return 'same_consumer_and_handoff_required';
+ if(!r||!['dispatch_unknown','awaiting_first_action','first_action_confirmed','blocked'].includes(r.state))return 'invalid_receipt';
+ if(h.state==='first_action_confirmed')return 'already_consumed';
+ if(r.state==='first_action_confirmed'&&(!r.operationKey||!r.firstAction||!r.claim
+   ||!['agentId','sessionId','process','cwd'].every(k=>typeof r.claim[k]==='string'&&r.claim[k])))return 'correlated_claim_and_first_action_required';
+ const claim=r.claim?Object.fromEntries(['agentId','sessionId','process','cwd'].map(k=>[k,String(r.claim[k]??'').slice(0,800)])):null;
+ const first=r.firstAction?{turnId:String(r.firstAction.turnId??'').slice(0,200),eventId:String(r.firstAction.eventId??'').slice(0,200),at:r.firstAction.at}:null;
+ h.state=r.state;h.receipt={state:r.state,operationKey:typeof r.operationKey==='string'?r.operationKey.slice(0,200):null,claim,
+   firstAction:first,observerRef:typeof r.observerRef==='string'?r.observerRef.slice(0,300):null,at,executionAuthorized:false,attestation:'producer_recorded_not_board_authenticated'};
+ h.exception=r.state==='blocked'||r.state==='dispatch_unknown'?{responsible:h.spec.responsible,
+   reason:typeof r.reason==='string'?r.reason.slice(0,200):'consumer_unknown',at,escalateVia:'existing_task_block_policy'}:null;
+ return null;
+}
+
+export function reconcileStage(task:any,all:any[],at:string):boolean {
+ const v=stageView(task,all,at),h=task.blockPolicy?.handoff;if(!v||!h)return false;
+ if(['first_action_confirmed','cancelled','handling','dispatch_unknown','awaiting_first_action'].includes(h.state))return false;
+ const overdue=Date.parse(at)-Date.parse(h.spec.registeredAt)>300000;
+ const exception=overdue&&v.state!=='eligible'?{responsible:h.spec.responsible,reason:v.state,
+   at:h.exception?.at??at,escalateVia:'existing_task_block_policy'}:null;
+ if(h.state===v.state&&JSON.stringify(h.exception)===JSON.stringify(exception))return false;
+ h.state=v.state;h.exception=exception;return true;
 }

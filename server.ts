@@ -1,4 +1,4 @@
-import {syncBlock, validateKind, blockRevision, backfill, reconcileBlock, blockMetrics, handleBlock, recordHandler} from './block-policy';
+import {syncBlock, validateKind, blockRevision, backfill, reconcileBlock, blockMetrics, handleBlock, recordHandler, registerStage, stageView, claimStage, stageReceipt, reconcileStage} from './block-policy';
 import {progressState, progressChange, latestMeaningfulProgress} from './progress-events';
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
@@ -252,7 +252,7 @@ function logout() { return new Response(null, { status: 204, headers: { 'set-coo
 function agentGuide(url: URL) {
   const origin = url.origin;
   return {
-    name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,metrics:'/api/block-metrics',taskAction:'block-policy'}, apiVersion: 1,
+    name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,stageHandoffs:'/api/stage-handoffs',stageOperations:['register_stage','claim_stage','stage_receipt','reconcile_stage'],metrics:'/api/block-metrics',taskAction:'block-policy'}, apiVersion: 1,
     scope: { requiredTag: REQUIRED_TAG || null, personFilter: 'case-insensitive exact match via ?person=<name>' },
     authentication: { api: credentialsConfigured() ? 'HTTP Basic' : 'none', browser: credentialsConfigured() ? 'form login + HttpOnly session cookie' : 'none', credentials: 'obtain out of band from the board owner' },
     discovery: `${origin}/.well-known/forgeax-task-board`, documentation: `${origin}/agent-guide.md`, machineGuide: `${origin}/api/agent-guide`,
@@ -313,6 +313,10 @@ async function handler(req: Request): Promise<Response> {
     for (const task of tasks) if (hasTag(task, tag) && (!topLevelOnly || !task.parentTaskId) && (!project || task.projectSlug === project)) for (const person of normalizePeople(task.people)) { const key = normalizeTag(person); const current = counts.get(key); counts.set(key, { person: current?.person ?? person, count: (current?.count ?? 0) + 1 }); }
     return json([...counts.values()].sort((a, b) => b.count - a.count || a.person.localeCompare(b.person)));
   }
+  if(url.pathname==='/api/stage-handoffs' && req.method==='GET'){
+    const tag=scopedTag(url),person=scopedPerson(url);
+    return json({schemaVersion:1,sourceAt:now(),items:tasks.filter(t=>hasTag(t,tag)&&hasPerson(t,person)&&t.projectSlug==='persona'&&(t.test===true)===(url.searchParams.get('test')==='1')).map(t=>stageView(t,tasks,now())).filter(Boolean)});
+  }
   if(url.pathname==='/api/block-metrics' && req.method==='GET'){
     const tag=scopedTag(url),person=scopedPerson(url);
     const selected=tasks.filter(t=>t.projectSlug==='persona' && hasTag(t,tag) && hasPerson(t,person) && t.test!==true && !hasTag(t,'test=true') && !t.tags.some(x=>x.startsWith('archived-')||x==='expired-by-owner'));
@@ -338,7 +342,7 @@ async function handler(req: Request): Promise<Response> {
   }
   if (url.pathname === '/api/tasks/recent' && req.method === 'GET') { const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 3) || 3, 1), 10); const tag = scopedTag(url); const person = scopedPerson(url); return json(tasks.filter((task) => !task.parentTaskId && hasTag(task, tag) && hasPerson(task, person)).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, limit).map(taskSummary)); }
   if (url.pathname === '/api/tasks' && req.method === 'POST') { const input = await body(req); if(validateKind(input))return json({error:validateKind(input)},400); if ('verification' in input) return json({error:'请通过独立verification入口记录验证，不可直接写入验证状态'},400); if (!String(input.title ?? '').trim()) return json({ error: 'title is required' }, 400); const tag = scopedTag(url); const parentTaskId = normalizeParentId(input.parentTaskId); const error = parentError(null, parentTaskId, tag); if (error) return json({ error }, 400); const acceptance = parseAcceptance(input.acceptanceCriteria ?? []); if (acceptance.error) return json({error:acceptance.error},400); if(input.status === 'done') { const error=completionError(acceptance.criteria); if(error)return json({error},409); if(acceptance.criteria.length && !String(input.result??'').trim())return json({error:'请填写验收后的实际交付结果'},409); } const task = makeTask({ ...input, acceptanceCriteria:acceptance.criteria, tags: ensureTag(input.tags, tag), parentTaskId }); tasks.unshift(task); touch(task); return json(serializeTask(task, true, tag), 201); }
-  if (!url.pathname.startsWith('/api/tasks/')) return json({ name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,metrics:'/api/block-metrics',taskAction:'block-policy'}, timezone: TZ });
+  if (!url.pathname.startsWith('/api/tasks/')) return json({ name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,stageHandoffs:'/api/stage-handoffs',stageOperations:['register_stage','claim_stage','stage_receipt','reconcile_stage'],metrics:'/api/block-metrics',taskAction:'block-policy'}, timezone: TZ });
   const tag = scopedTag(url); const person = scopedPerson(url); const id = pathId(url); const task = find(id); if (!task || !hasTag(task, tag) || !hasPerson(task, person)) return json({ error: 'task not found' }, 404);
   if (req.method === 'GET') return json(serializeTask(task, true, tag));
   if (req.method === 'DELETE' && url.pathname.split('/').length === 4) { tasks = tasks.filter((t) => t.id !== id && t.parentTaskId !== id); persist(); broadcast({ type: 'task.deleted', taskId: id }); return json({ ok: true }); }
@@ -357,10 +361,16 @@ async function handler(req: Request): Promise<Response> {
       if(changed){record(task,'updated',input.actorId,'D22-01 handle: '+r.outcome);
         Object.assign(task.history.at(-1)!,{blockHandler:{outcome:r.outcome,detail:r.detail??null},claimEnded:!!beforeBlock.claim&&!task.claim,blockBefore:{kind:beforeBlock.blockedKind,status:beforeBlock.status,policy:beforeBlock.blockPolicy},blockAfter:{kind:task.blockedKind,status:task.status,policy:task.blockPolicy}});touch(task);}
       return json({...serializeTask(task,true,tag),handlerOutcome:r.outcome});}
+    else if(input.operation==='reconcile_stage')changed=reconcileStage(task,tasks,at);
+    else if(['register_stage','claim_stage','stage_receipt'].includes(input.operation)){
+      const fn=input.operation==='register_stage'?()=>registerStage(task,input,at):input.operation==='claim_stage'?()=>claimStage(task,tasks,input,at):()=>stageReceipt(task,input,at);
+      const error=fn();if(error)return json({error},409);changed=true;
+    }
     else if(input.operation==='record_handler'){const error=recordHandler(task,input.handler,at);if(error)return json({error},409);changed=true;}
     else return json({error:'unsupported block operation'},400);
     if(changed){record(task,'updated',input.actorId,'D22-01 '+input.operation);
       Object.assign(task.history.at(-1)!,{blockBefore:{kind:beforeBlock.blockedKind,policy:beforeBlock.blockPolicy},blockAfter:{kind:task.blockedKind,policy:task.blockPolicy}});touch(task);}
+    if(['register_stage','claim_stage','stage_receipt','reconcile_stage'].includes(input.operation))await enqueueSave();
     return json(serializeTask(task,true,tag));
   }
   if ('verification' in input) return json({error:'请通过独立verification入口记录验证，不可直接写入验证状态'},400);
