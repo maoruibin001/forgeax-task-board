@@ -208,7 +208,9 @@ export function stageView(task:any,all:any[],at:string) {
  const terminals=(task.history||[]).filter((e:any)=>['blocked','released','completed'].includes(e.type)
    &&e.actor===h.spec.author.agentId&&Date.parse(e.at)>=Date.parse(h.spec.registeredAt));
  const cause=terminals.at(-1);
+ const frozenCause=h.consumer?.cause;
  let status=h.state;
+ let prerequisiteState:string|undefined;
  if(!['handling','dispatch_unknown','awaiting_first_action','first_action_confirmed','cancelled','blocked'].includes(status)) {
   status=!cause?'waiting_source_terminal':hardStage(task)?'blocked_source_gate':
    !target||target.projectSlug!=='persona'||(target.test===true)!==(task.test===true)?'target_unavailable':hardStage(target)?'blocked_target_gate':
@@ -216,29 +218,42 @@ export function stageView(task:any,all:any[],at:string) {
    target.status==='ready'&&!target.claim&&!target.blockedReason&&target.tags?.includes('iter-current')
     &&(!target.dependencies||Array.isArray(target.dependencies)&&target.dependencies.every((d:any)=>d?.satisfied===true))?'eligible':'waiting_prerequisites';
  }
- return {taskId:task.id,blockRevision:blockRevision(task),handoffId:h.id,state:status,
+ if(h.state==='capacity_wait'){prerequisiteState=status;status='capacity_wait';}
+ return {taskId:task.id,blockRevision:blockRevision(task),handoffId:h.id,state:status,prerequisiteState,
    nextStage:h.spec.nextStage,responsible:h.spec.responsible,targetTaskId:h.spec.targetTaskId,
    test:task.test===true,candidateSha256:h.spec.candidateSha256,
-   cause:cause?{taskId:task.id,eventId:cause.id,version:stageHash(cause),kind:cause.type}:null,
+   cause:frozenCause??(cause?{taskId:task.id,eventId:cause.id,version:stageHash(cause),kind:cause.type}:null),
    handlingAt:h.consumer?.at?Date.parse(h.consumer.at)/1000:null,receipt:h.receipt,exception:h.exception,executionAuthorized:false};
 }
 export function claimStage(task:any,all:any[],input:any,at:string):string|null {
  const v=stageView(task,all,at),h=task.blockPolicy?.handoff;
- if(!v||v.handoffId!==input.handoffId||v.state!=='eligible')return 'stage_not_eligible';
+ if(!v||v.handoffId!==input.handoffId||!(v.state==='eligible'||v.state==='capacity_wait'&&v.prerequisiteState==='eligible'))return 'stage_not_eligible';
  if(input.consumerId!=='canonical-runtime')return 'unsupported_consumer';
  h.state='handling';h.consumer={id:input.consumerId,at,cause:v.cause};return null;
 }
 export function stageReceipt(task:any,input:any,at:string):string|null {
  const h=task.blockPolicy?.handoff,r=input.receipt;
  if(!h||h.id!==input.handoffId||h.consumer?.id!==input.consumerId)return 'same_consumer_and_handoff_required';
- if(!r||!['dispatch_unknown','awaiting_first_action','first_action_confirmed','blocked'].includes(r.state))return 'invalid_receipt';
+ if(!r||!['capacity_wait','dispatch_unknown','awaiting_first_action','first_action_confirmed','blocked'].includes(r.state))return 'invalid_receipt';
  if(h.state==='first_action_confirmed')return 'already_consumed';
+ if(r.state==='capacity_wait'){
+  const p=r.capacityWait,old=h.receipt||{};
+  if(!p||p.source!=='original_refill_locked_admission'||p.noEffect!==true||p.reservationAttempted!==false
+    ||p.handoffId!==h.id||p.taskId!==h.spec.targetTaskId||p.eventId!=='stage:'+h.id
+    ||!['taskId','eventId','version','kind'].every(k=>p.cause?.[k]===h.consumer.cause?.[k])
+    ||!Number.isInteger(p.target)||p.target<=0||!Number.isInteger(p.occupied)||p.occupied<p.target
+    ||!Number.isFinite(p.observedAt)||p.observedAt<Date.parse(h.consumer.at)/1000||p.observedAt>Date.parse(at)/1000
+    ||r.operationKey||r.claim||r.firstAction||old.operationKey||old.claim||old.firstAction
+    ||!['handling','capacity_wait','dispatch_unknown'].includes(h.state)
+    ||h.state==='dispatch_unknown'&&(p.legacyRecovery!==true||h.exception?.reason!=='original_attempt_missing_or_ambiguous'))return 'no_effect_capacity_proof_required';
+ }
+
  if(r.state==='first_action_confirmed'&&(!r.operationKey||!r.firstAction||!r.claim
    ||!['agentId','sessionId','process','cwd'].every(k=>typeof r.claim[k]==='string'&&r.claim[k])))return 'correlated_claim_and_first_action_required';
  const claim=r.claim?Object.fromEntries(['agentId','sessionId','process','cwd'].map(k=>[k,String(r.claim[k]??'').slice(0,800)])):null;
  const first=r.firstAction?{turnId:String(r.firstAction.turnId??'').slice(0,200),eventId:String(r.firstAction.eventId??'').slice(0,200),at:r.firstAction.at}:null;
  h.state=r.state;h.receipt={state:r.state,operationKey:typeof r.operationKey==='string'?r.operationKey.slice(0,200):null,claim,
-   firstAction:first,observerRef:typeof r.observerRef==='string'?r.observerRef.slice(0,300):null,at,executionAuthorized:false,attestation:'producer_recorded_not_board_authenticated'};
+   firstAction:first,capacityWait:r.state==='capacity_wait'?structuredClone(r.capacityWait):null,observerRef:typeof r.observerRef==='string'?r.observerRef.slice(0,300):null,at,executionAuthorized:false,attestation:'producer_recorded_not_board_authenticated'};
  h.exception=r.state==='blocked'||r.state==='dispatch_unknown'?{responsible:h.spec.responsible,
    reason:typeof r.reason==='string'?r.reason.slice(0,200):'consumer_unknown',at,escalateVia:'existing_task_block_policy'}:null;
  return null;
@@ -247,8 +262,9 @@ export function stageReceipt(task:any,input:any,at:string):string|null {
 export function reconcileStage(task:any,all:any[],at:string):boolean {
  const v=stageView(task,all,at),h=task.blockPolicy?.handoff;if(!v||!h)return false;
  if(['first_action_confirmed','cancelled','handling','dispatch_unknown','awaiting_first_action'].includes(h.state))return false;
+ const gate=v.state==='capacity_wait'?v.prerequisiteState:v.state;
  const overdue=Date.parse(at)-Date.parse(h.spec.registeredAt)>300000;
- const exception=overdue&&v.state!=='eligible'?{responsible:h.spec.responsible,reason:v.state,
+ const exception=overdue&&gate!=='eligible'?{responsible:h.spec.responsible,reason:gate,
    at:h.exception?.at??at,escalateVia:'existing_task_block_policy'}:null;
  if(h.state===v.state&&JSON.stringify(h.exception)===JSON.stringify(exception))return false;
  h.state=v.state;h.exception=exception;return true;

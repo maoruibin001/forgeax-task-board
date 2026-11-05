@@ -99,7 +99,7 @@ function stageMarkup(t) {
   const h=t.blockPolicy?.handoff;if(!h)return '';
   const names={source_adoption:'源码采用',normal_acceptance:'正常验收',implementation:'继续实现'};
   const owners={workbench:'工作台采用窗口',product:'产品采用窗口',execution:'原执行责任链'};
-  const states={waiting_source_terminal:'等当前阶段交付',waiting_prerequisites:'等前提满足',eligible:'可接棒',handling:'已登记接棒消费',dispatch_unknown:'派遣结果待对账',awaiting_first_action:'等真实首动作',first_action_confirmed:'领取与首动作已关联',awaiting_original_session:'等原会话接续',blocked_source_gate:'原阶段门禁未通过',blocked_target_gate:'下一阶段门禁未通过',blocked:'接棒受阻'};
+  const states={capacity_wait:'等原准入容量释放（尚未派遣）',waiting_source_terminal:'等当前阶段交付',waiting_prerequisites:'等前提满足',eligible:'可接棒',handling:'已登记接棒消费',dispatch_unknown:'派遣结果待对账',awaiting_first_action:'等真实首动作',first_action_confirmed:'领取与首动作已关联',awaiting_original_session:'等原会话接续',blocked_source_gate:'原阶段门禁未通过',blocked_target_gate:'下一阶段门禁未通过',blocked:'接棒受阻'};
   return `<div class="stage-handoff"><strong>下一阶段：${esc(names[h.spec?.nextStage]||'待核')}</strong><span>负责人：${esc(owners[h.spec?.responsible]||'待核')} · ${esc(states[h.state]||'待核')}</span>${h.exception?`<strong class="danger-text">接棒异常待${esc(owners[h.exception.responsible]||'原责任人')}处理</strong>`:''}<small>发送、接收、处理与实际执行分别留证。</small></div>`;
 }
 function progressMarkup(t) {
