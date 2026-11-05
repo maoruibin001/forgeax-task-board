@@ -26,3 +26,7 @@ test('explicit timezone date boundary and unknown projection',()=>{
  const q=new URLSearchParams('date=today&timeZone=Asia/Shanghai&fields=id,blockedKind');const r:any=agentView(data,q,at,null);expect(r.body.total).toBe(1);expect(r.body.items[0].blockedKind).toBeNull();
  expect((agentView(data,new URLSearchParams('date=today&timeZone=UTC'),at,null) as any).body.total).toBe(0);
 });
+
+test('large projections fail explicitly and do not publish partial items',()=>{
+ const r:any=agentView([{...rows[0],description:'x'.repeat(1048577)}],new URLSearchParams('fields=id,description'),at,null);expect(r.status).toBe(413);expect(r.body.items).toBeUndefined();
+});

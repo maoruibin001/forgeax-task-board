@@ -258,7 +258,7 @@ function agentGuide(url: URL) {
     authentication: { api: credentialsConfigured() ? 'HTTP Basic' : 'none', browser: credentialsConfigured() ? 'form login + HttpOnly session cookie' : 'none', credentials: 'obtain out of band from the board owner' },
     discovery: `${origin}/.well-known/forgeax-task-board`, documentation: `${origin}/agent-guide.md`, machineGuide: `${origin}/api/agent-guide`,
     taskQueries: {
-      agentView:{path:'/api/agent-view',schemaVersion:1,maxLimit:100,maxBytes:1048576,fields:'comma-separated allowlisted fields; omitted fields absent, unknown values null',snapshot:'Keep query fixed and pass snapshot with next_cursor; 409 reread from page zero'},
+      agentView:{path:'/api/agent-view',schemaVersion:1,maxLimit:100,maxBytes:1048576,filters:['tag','person','projectSlug','search','priority','metric','date','timeZone','includeTests','includeArchives'],example:'/api/agent-view?tag=iter-current&metric=blocked&fields=id,title,blockedKind&limit=20',fields:'comma-separated allowlisted fields; omitted fields absent, unknown values null',snapshot:'Keep query fixed and pass snapshot with next_cursor; 409 reread from page zero'},
       boardSnapshot: '/api/board',
       boardSnapshotSemantics: 'Atomic authorized-instance snapshot with sourceAt and main/child tasks; browser filters apply to each task. A valid claim is a lease, not proof of live execution.',
       readyMainTasks: '/api/tasks?status=ready&topLevel=true',
