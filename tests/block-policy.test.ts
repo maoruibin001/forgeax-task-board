@@ -14,7 +14,7 @@ test('administrative sync preserves episode age; resolution and reblock get dist
 });
 test('SLA thresholds, once per episode, no claimed execution or delivery',()=>{
  for(const [kind,p] of Object.entries(policies))if(p.slaHours!==null){
-  const t=task();syncBlock(t,{},at,kind as any);
+  const t=task();syncBlock(t,{},at,kind as any);if(kind==='author_unknown')t.claim={leaseUntil:at};
   expect(reconcileBlock(t,new Date(Date.parse(at)+p.slaHours*3600000-1).toISOString())).toBe(false);
   expect(reconcileBlock(t,new Date(Date.parse(at)+p.slaHours*3600000).toISOString())).toBe(true);
   expect(reconcileBlock(t,'2026-12-02T01:00:00Z')).toBe(false);expect(t.blockPolicy.escalation.deliveryVerified).toBe(false);

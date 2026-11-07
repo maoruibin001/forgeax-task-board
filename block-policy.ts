@@ -98,11 +98,13 @@ function businessMinutes(since:number,now:number) {
   }
   return minutes;
 }
+// Author absence is timed from the actual structured lease, never from block age.
+const slaStart=(task:any)=>Date.parse(task.blockedKind==='author_unknown'?task.claim?.leaseUntil:task.blockPolicy?.since);
 // Monitoring metadata is independent of execution admission, including classification holds.
 export function reconcileBlock(task:any,at:string) {
   if(!activeBlock(task)||!task.blockPolicy||!isKind(task.blockedKind))return false;
   const p=task.blockPolicy, policy=policies[task.blockedKind as BlockKind];
-  const start=Date.parse(p.since), now=Date.parse(at);
+  const start=slaStart(task), now=Date.parse(at);
   if(!Number.isFinite(start)||!Number.isFinite(now)||start>now)return false;
   const due=task.blockedKind==='management_required'?businessMinutes(start,now)>=30:
     policy.slaHours!==null && now-start>=policy.slaHours*3600000;
@@ -125,8 +127,8 @@ export function blockMetrics(tasks:any[],at:string) {
   const overdue=timed.filter(t=>{const copy=structuredClone(t);if(copy.blockPolicy)copy.blockPolicy.escalation=null;return reconcileBlock(copy,at);});
   return {observedAt:at,stock:active.length,byKind,medianHours,
     overdueKnown:overdue.length, escalationMissing:overdue.filter(t=>!t.blockPolicy?.escalation).length,
-    slaUnknownAge:timed.filter(t=>!Number.isFinite(Date.parse(t.blockPolicy?.since))).length,
-    overdueItems:overdue.map(t=>({id:t.id,title:t.title,kind:t.blockedKind,since:t.blockPolicy.since,
+    slaUnknownAge:timed.filter(t=>!Number.isFinite(slaStart(t))).length,
+    overdueItems:overdue.map(t=>({id:t.id,title:t.title,kind:t.blockedKind,since:t.blockPolicy.since,slaStartedAt:t.blockedKind==='author_unknown'?t.claim?.leaseUntil:t.blockPolicy.since,
       hold:t.blockPolicy.classificationHold?.active===true,escalation:t.blockPolicy.escalation??null})),
     slaBreaches:active.filter(t=>t.blockPolicy?.escalation).length,
     unknownAge:active.filter(t=>!t.blockPolicy?.since).length,
