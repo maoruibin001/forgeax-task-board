@@ -14,7 +14,7 @@ export const policies = {
 export type BlockKind = keyof typeof policies;
 export const isKind=(x:unknown):x is BlockKind=>typeof x==='string' && Object.hasOwn(policies,x);
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-export function blockRevision(t:any) { return hash([t.id,t.status,t.updatedAt,t.blockedReason,t.blockedKind,t.blockPolicy,t.claim]); }
+export function blockRevision(t:any) { return hash([t.id,t.status,t.updatedAt,t.blockedReason,t.blockedKind,t.blockPolicy,t.claim,t.classificationEffectAdmission]); }
 // Only the structured status is a block. A stale blockedReason on a claimed/ready row is history, not stock.
 export function activeBlock(t:any) {return t?.status==='blocked';}
 const UUID_RE=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -99,6 +99,7 @@ function businessMinutes(since:number,now:number) {
   return minutes;
 }
 export function reconcileBlock(task:any,at:string) {
+  if(task.blockPolicy?.classificationHold?.active===true)return false;
   if(!activeBlock(task)||!task.blockPolicy||!isKind(task.blockedKind))return false;
   const p=task.blockPolicy, policy=policies[task.blockedKind as BlockKind];
   const start=Date.parse(p.since), now=Date.parse(at);
@@ -131,6 +132,7 @@ export const priorityRank=(t:any)=>PRIORITY[t?.priority]??4;
 /** Board-side deterministic handlers. No model, no send, no owner answer. */
 export function handleBlock(task:any, all:any[], at:string):{changed:boolean,outcome:string,detail?:any} {
   if(!activeBlock(task)||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return {changed:false,outcome:'not_blocked'};
+  if(task.blockPolicy.classificationHold?.active===true)return {changed:false,outcome:'classification_gate_review_required'};
   const before=structuredClone(task), kind=task.blockedKind, now=Date.parse(at);
   const reopen=(outcome:string,detail:any)=>{
     task.status='ready';task.claim=null;task.assignee=null;
@@ -179,10 +181,12 @@ export function handleBlock(task:any, all:any[], at:string):{changed:boolean,out
 const RECORDABLE=['owner_decision','gate_conflict','management_required'];
 const HANDLER_STATUS=['submitted','queued','linked','deferred','failed','no_source'];
 export function recordHandler(task:any, input:any, at:string):string|null {
+  if(task.blockPolicy?.classificationHold?.active===true)return 'classification_gate_review_required';
   if(!activeBlock(task)||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return 'not_blocked';
   if(!input||input.kind!==task.blockedKind||!RECORDABLE.includes(input.kind))return 'handler kind must match current blockedKind';
   if(!HANDLER_STATUS.includes(input.status))return 'invalid handler status';
   if(input.ref!==undefined&&(typeof input.ref!=='string'||input.ref.length>300))return 'invalid handler ref';
+  if(task.classificationEffectAdmission?.state==='reserved'&&task.classificationEffectAdmission.episode===task.blockPolicy.episode&&task.classificationEffectAdmission.kind===input.kind)task.classificationEffectAdmission={...task.classificationEffectAdmission,state:'recorded',recordedAt:at};
   task.blockPolicy.handler={kind:input.kind,status:input.status,ref:input.ref??null,episode:task.blockPolicy.episode,at,
     deliveryVerified:false,executionAuthorized:false};
   return null;
@@ -280,4 +284,35 @@ export function reconcileStage(task:any,all:any[],at:string):boolean {
    at:h.exception?.at??at,escalateVia:'existing_task_block_policy'}:null;
  if(h.state===v.state&&JSON.stringify(h.exception)===JSON.stringify(exception))return false;
  h.state=v.state;h.exception=exception;return true;
+}
+
+/** Metadata-only classification. The route checks blockRevision before this action.
+ * This is never approval to release owner/acceptance/budget/pause gates.
+ */
+export function classifyBlock(task:any,input:any,at:string):string|null {
+ if(task.status!=='blocked'||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return 'classification_requires_active_block';
+ if(task.claim)return 'classification_target_has_claim';
+ if(task.classificationEffectAdmission)return 'classification_effect_already_admitted';
+ if(!isKind(input.blockedKind))return 'invalid blockedKind';
+ if(typeof input.sourceRef!=='string'||!input.sourceRef.trim()||input.sourceRef.length>2000)return 'classification_source_required';
+ if(Object.keys(input).some(k=>!['operation','expectedRevision','actorId','blockedKind','sourceRef'].includes(k)))return 'classification_metadata_only';
+ const previousKind=task.blockedKind;
+ task.blockedKind=input.blockedKind;
+ task.blockPolicy={...task.blockPolicy,owner:policies[input.blockedKind as BlockKind].owner,
+  action:policies[input.blockedKind as BlockKind].action,
+  classificationHold:{active:true,reason:'metadata_only_pending_gate_review',previousKind,
+   sourceRef:input.sourceRef.trim(),at,reviewRequired:true,executionAuthorized:false}};
+ return null;
+}
+
+/** Atomic CAS barrier, not new business authority. No expiry/retry for unknown effects. */
+export function reserveClassificationEffect(task:any,input:any,at:string):string|null {
+ if(!activeBlock(task)||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return 'effect_requires_active_block';
+ if(task.blockPolicy.classificationHold?.active===true)return 'classification_gate_review_required';
+ if(!['owner_decision','gate_conflict','management_required'].includes(input.kind)||input.kind!==task.blockedKind||input.episode!==task.blockPolicy.episode)return 'effect_source_changed';
+ const previous=task.classificationEffectAdmission;
+ if(previous&&(previous.state!=='recorded'||previous.episode===input.episode))return 'effect_already_admitted_do_not_retry';
+ if(previous)(task.classificationEffectHistory??=[]).push(previous);
+ task.classificationEffectAdmission={id:crypto.randomUUID(),state:'reserved',kind:input.kind,episode:input.episode,at,executionAuthorized:false};
+ return null;
 }
