@@ -8,7 +8,7 @@ function acceptanceInput() { return [...document.querySelectorAll('[data-accepta
 function acceptancePanel(task) { return task.acceptanceCriteria?.length?`<section class="detail-card"><div class="section-kicker">逐项验收 · 通过才完成</div>${task.acceptanceCriteria.map(item=>`<p><strong>${esc(acceptanceLabels[item.status]||'待核对')} · ${esc(item.criterion)}</strong><br>${esc(item.evidence||'尚无实际验收证据')}</p>`).join('')}<small>未验收或未通过时先标记受阻，交个人分身核查。记录通过仍需核对引用证据。</small></section>`:''; }
 const initialTag = new URLSearchParams(location.search).get('tag')?.trim().toLowerCase() || '';
 const initialPerson = new URLSearchParams(location.search).get('person')?.trim().toLowerCase() || '';
-const state = { tasks: [], recent: [], tags: [], people: [], currentTask: null, filter: initialTag ? 'all' : 'p0p1', view: 'board', scopeTag: initialTag, scopePerson: initialPerson, sourceAt: null, available: false, error: '', requiredTag: '', readyExpanded: false, includeTests: false, includeArchives: false, metric: '' };
+const state = { detailOpen: false, tasks: [], recent: [], tags: [], people: [], currentTask: null, filter: initialTag ? 'all' : 'p0p1', view: 'board', scopeTag: initialTag, scopePerson: initialPerson, sourceAt: null, available: false, error: '', requiredTag: '', readyExpanded: false, includeTests: false, includeArchives: false, metric: '' };
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;' }[c]));
 const safeHref = (value) => /^(javascript|data|vbscript):/i.test(String(value ?? '').trim()) ? '#' : esc(value);
@@ -36,7 +36,7 @@ function sourceStageOverview(list) {
   const counts = sourceStageMetrics(list);
   return `<section class="source-stages" aria-label="源码合入阶段" data-source-at="${esc(state.sourceAt)}" data-source-total="${counts.total}"><div class="source-stage-heading"><strong>源码合入阶段</strong><small>当前筛选 · 同 ${counts.total} 项原任务</small></div><div class="source-stage-metrics">${Object.entries(sourceStageLabels).map(([stage,label])=>`<div data-source-stage="${stage}"><span>${label}</span><strong>${counts[stage]}</strong></div>`).join('')}</div><p>按原票阶段标签登记，每票计一次；缺失或冲突列为 unknown。源码合入不改变整票完成、验证或领取状态，原票证据仍需核对。</p><details class="metric-details source-stage-details"><summary>查看源码阶段与原票证据（${counts.total} 项）</summary><p>stage-merged＝已合入；stage-partially-merged＝部分合入；stage-merge＝待合入。其他 stage 标签只作上下文，不据此推断已合入。各阶段互斥，共用当前筛选的任务 ID 集合和来源时间。</p><div class="metrics-table-wrap"><table><caption>源码阶段明细 · 来源 ${formatDate(state.sourceAt)}</caption><thead><tr><th>原任务</th><th>登记阶段 / 原标签</th><th>原票证据</th></tr></thead><tbody>${list.length ? list.map(t=>{
     const source = taskSourceStage(t); const resources = t.resources || [];
-    return `<tr data-source-task-id="${esc(t.id)}" data-source-task-stage="${source.stage}"><td><button class="inline-task-link" data-open-task="${esc(t.id)}">${esc(t.title)}</button><small>${esc(t.id)}</small></td><td>${sourceStageLabels[source.stage]}<small>${esc(source.tags.join(' · ') || '无 stage 标签')}</small>${source.reason ? `<small>${esc(source.reason)}</small>` : ''}</td><td><button class="inline-task-link" data-open-task="${esc(t.id)}">查看原票及证据（${resources.length}）</button>${resources.length ? `<details class="source-evidence"><summary>展开已关联资料</summary><ul>${resources.map(r=>`<li><a href="${safeHref(r.url)}" target="_blank" rel="noreferrer">${esc(r.title || r.url)}</a><small>${esc(r.url)}</small></li>`).join('')}</ul></details>` : '<small>未关联资料，证据 unknown</small>'}</td></tr>`;
+    return `<tr data-source-task-id="${esc(t.id)}" data-source-task-stage="${source.stage}"><td><button class="inline-task-link" data-open-task="${esc(t.id)}">${esc(t.title)}</button><small>${esc(t.id)}</small></td><td>${sourceStageLabels[source.stage]}<small>${esc(source.tags.join(' · ') || '无 stage 标签')}</small>${source.reason ? `<small>${esc(source.reason)}</small>` : ''}</td><td><button class="inline-task-link" data-open-task="${esc(t.id)}">查看原票及证据（${resources.length}）</button>${resources.length ? `<details class="source-evidence"><summary>展开已关联资料</summary><ul>${resources.map(r=>`<li><a href="${safeHref(r.url)}" data-preview-resource>${esc(r.title || r.url)}</a><small>${esc(r.url)}</small></li>`).join('')}</ul></details>` : '<small>未关联资料，证据 unknown</small>'}</td></tr>`;
   }).join('') : '<tr><td colspan="3">当前筛选没有任务</td></tr>'}</tbody></table></div></details></section>`;
 }
 function renderProgressOverview(list) {
@@ -213,8 +213,8 @@ function render() {
     $('#active-claims').innerHTML = $('#board').innerHTML = $('#timeline').innerHTML = '<div class="empty">任务来源不可用；旧成功结果已隐藏</div>';
     state.recent = []; state.tags = []; state.people = [];
   }
-  $('#board-view').classList.toggle('hidden', state.view !== 'board'); $('#timeline-view').classList.toggle('hidden', state.view !== 'timeline'); $('#task-detail-view').classList.toggle('hidden', state.view !== 'detail');
-  if (state.view === 'detail') { if (state.available) renderDetail(); else $('#detail-content').innerHTML = '<div class="empty">任务来源不可用，请刷新后核对详情。</div>'; }
+  $('#board-view').classList.toggle('hidden', state.view !== 'board'); $('#timeline-view').classList.toggle('hidden', state.view !== 'timeline'); $('#task-detail-view').classList.toggle('hidden', !state.detailOpen);
+  if (state.detailOpen && state.currentTask) { if (state.available) renderDetail(); else $('#detail-content').innerHTML = '<div class="empty">任务来源不可用，请刷新后核对详情。</div>'; }
   renderScope(); renderTagOptions(); renderPeopleOptions(); renderRecent(); syncNavigation();
 }
 let refreshSequence = 0;
@@ -234,15 +234,67 @@ async function refresh() {
 }
 async function configureSession() { try { const session = await api('/api/session'); $('#logout-btn').classList.toggle('hidden', !session.authEnabled); } catch {} }
 async function logout() { try { await fetch('/api/logout', { method:'POST' }); } finally { const next = `${location.pathname}${location.search}${location.hash}`; location.replace(`/login?next=${encodeURIComponent(next)}`); } }
-async function openDetail(id, updateHash = true) { if (!id) return; state.view = 'detail'; if (updateHash) history.replaceState(null, '', `${boardLocation()}#task=${encodeURIComponent(id)}`); $('#board-view').classList.add('hidden'); $('#timeline-view').classList.add('hidden'); $('#task-detail-view').classList.remove('hidden'); $('#detail-content').innerHTML = '<div class="loading">正在加载任务详情…</div>'; syncNavigation(); try { state.currentTask = await api(`/api/tasks/${encodeURIComponent(id)}`); render(); } catch (e) { toast('详情加载失败', e.message); goBack(); } }
-function goBack() { state.currentTask = null; state.view = 'board'; history.replaceState(null, '', boardLocation()); render(); }
+let detailSequence = 0;
+let detailOpener;
+let detailScroll = 0;
+async function openDetail(id, updateHash = true) {
+  if (!id) return;
+  if (!state.detailOpen) { detailOpener = document.activeElement; detailScroll = window.scrollY; }
+  state.detailOpen = true;
+  const sequence = ++detailSequence;
+  state.currentTask = null;
+  if (updateHash) history.replaceState(null, '', `${boardLocation()}#task=${encodeURIComponent(id)}`);
+  $('#task-detail-view').classList.remove('hidden');
+  $('#task-detail-view').scrollTop = 0;
+  $('#detail-content').innerHTML = '<p role="status" class="loading">正在加载任务详情…</p>';
+  $('[data-back]').focus({preventScroll:true});
+  try {
+    const task = await api(`/api/tasks/${encodeURIComponent(id)}`);
+    if (sequence !== detailSequence || !state.detailOpen) return;
+    state.currentTask = task; renderDetail();
+  } catch (error) {
+    if (sequence !== detailSequence || !state.detailOpen) return;
+    $('#detail-content').innerHTML = `<p role="alert" class="danger-text">详情加载失败：${esc(error.message)}</p><button id="retry-detail" class="ghost">重试</button>`;
+    $('#retry-detail').onclick = () => void openDetail(id, false);
+  }
+}
+function goBack() {
+  ++detailSequence; state.detailOpen = false; state.currentTask = null;
+  $('#task-detail-view').classList.add('hidden');
+  history.replaceState(null, '', boardLocation());
+  detailOpener?.isConnected && detailOpener.focus({preventScroll:true});
+  window.scrollTo(0, detailScroll);
+}
+function closePreview() {
+  $('#resource-preview').classList.add('hidden'); $('#resource-content').replaceChildren();
+  previewOpener?.isConnected && previewOpener.focus({preventScroll:true});
+}
+let previewOpener;
+async function openResource(link) {
+  previewOpener = link;
+  $('#resource-preview').classList.remove('hidden');
+  $('#resource-title').textContent = link.textContent;
+  const content = $('#resource-content'); content.replaceChildren();
+  $('#close-preview').focus({preventScroll:true});
+  let url;
+  try { if (!link.getAttribute('href') || link.getAttribute('href') === '#') throw new Error(); url = new URL(link.getAttribute('href'), location.href); if (!['http:', 'https:'].includes(url.protocol)) throw new Error(); }
+  catch { content.textContent = '此资料地址不能在浏览器内预览。请核对原资料路径。'; return; }
+  const note = document.createElement('p');
+  note.textContent = `资料地址：${url.href}。下方为受限页内预览；若来源禁止嵌入、需要登录或无法加载，内容尚未读取，请联系资料负责人提供可预览材料。`;
+  content.append(note);
+  const status = document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = '正在尝试加载资料…'; content.append(status);
+  const frame = document.createElement('iframe'); frame.title = link.textContent; frame.setAttribute('sandbox', ''); frame.referrerPolicy = 'no-referrer';
+  frame.onload = () => { status.textContent = '预览请求已结束；是否可读请以下方实际内容为准。空白或拒绝连接不代表资料已读取。'; };
+  frame.onerror = () => { status.textContent = '资料加载失败。请核对地址与来源访问权限。'; };
+  frame.src = url.href; content.append(frame);
+}
 function parentOptions(selected = '', currentId = '') { return `<option value="">主任务（无归属）</option>${state.tasks.filter(t => !t.parentTaskId && t.id !== currentId && (!state.scopeTag || (t.tags || []).some(tag => tag.toLowerCase() === state.scopeTag))).map(t => `<option value="${esc(t.id)}" ${t.id === selected ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}`; }
 function openNew(parentId = '') { $('#modal-title').textContent = parentId ? '新建子任务' : '新建主任务'; $('#task-id').value = ''; $('#task-form').reset(); acceptanceEditor([]); $('#task-result').value=''; $('#task-status').value = 'ready'; $('#task-priority').value = 'normal'; $('#task-tags').value = state.scopeTag; $('#task-people').value = state.scopePerson; $('#task-parent').innerHTML = parentOptions(parentId); $('#task-parent').value = parentId; $('#delete-task').classList.add('hidden'); $('#modal').classList.remove('hidden'); setTimeout(() => $('#task-title').focus(), 80); }
 function openEdit(id) { const t = state.currentTask?.id === id ? state.currentTask : state.tasks.find(x => x.id === id); if (!t) return; $('#modal-title').textContent = t.parentTaskId ? '编辑子任务' : '编辑主任务'; $('#task-id').value = t.id; $('#task-title').value = t.title; $('#task-description').value = t.description; acceptanceEditor(t.acceptanceCriteria||[]); $('#task-result').value=t.result||''; $('#task-status').value = t.status; $('#task-priority').value = t.priority; $('#task-deadline').value = t.deadline ? new Date(t.deadline).toISOString().slice(0,16) : ''; $('#task-project').value = t.projectSlug; $('#task-tags').value = (t.tags || []).join(', '); $('#task-people').value = (t.people || []).join(', '); $('#task-parent').innerHTML = parentOptions(t.parentTaskId || '', t.id); $('#task-parent').value = t.parentTaskId || ''; $('#delete-task').classList.remove('hidden'); $('#modal').classList.remove('hidden'); }
 function closeModal() { $('#modal').classList.add('hidden'); }
-async function submit(e) { e.preventDefault(); const id = $('#task-id').value; const input = { acceptanceCriteria:acceptanceInput(), result:$('#task-result').value.trim(), title: $('#task-title').value.trim(), description: $('#task-description').value.trim(), status: $('#task-status').value, priority: $('#task-priority').value, deadline: $('#task-deadline').value ? new Date($('#task-deadline').value).toISOString() : null, projectSlug: $('#task-project').value.trim(), tags: id && state.currentTask && !inScope(state.currentTask) ? $('#task-tags').value.split(',').map(x=>x.trim()).filter(Boolean) : tagsWithScope($('#task-tags').value.split(',').map(x=>x.trim()).filter(Boolean)), people: $('#task-people').value.split(',').map(x=>x.trim()).filter(Boolean), parentTaskId: $('#task-parent').value || null }; try { if(input.status==='done' && input.acceptanceCriteria.some(item=>item.status!=='passed'||!item.evidence))return toast('不能标记完成','逐项实际通过并补齐证据；未通过请标记受阻。'); const saved = await api(id ? `/api/tasks/${id}` : scopedPath('/api/tasks'), { method: id ? 'PATCH' : 'POST', body: JSON.stringify(input) }); const leavesPersonScope = state.scopePerson && !(saved.people || []).some(person => person.toLowerCase() === state.scopePerson); if (leavesPersonScope) { state.currentTask = null; state.view = 'board'; history.replaceState(null, '', `${location.pathname}${location.search}`); } closeModal(); await refresh(); toast(id ? '任务已更新' : (input.parentTaskId ? '子任务已创建' : '主任务已创建')); if (!leavesPersonScope && (!id || state.view === 'detail')) await openDetail(saved.id, false); } catch (e) { toast('保存失败', e.message); } }
+async function submit(e) { e.preventDefault(); const id = $('#task-id').value; const input = { acceptanceCriteria:acceptanceInput(), result:$('#task-result').value.trim(), title: $('#task-title').value.trim(), description: $('#task-description').value.trim(), status: $('#task-status').value, priority: $('#task-priority').value, deadline: $('#task-deadline').value ? new Date($('#task-deadline').value).toISOString() : null, projectSlug: $('#task-project').value.trim(), tags: id && state.currentTask && !inScope(state.currentTask) ? $('#task-tags').value.split(',').map(x=>x.trim()).filter(Boolean) : tagsWithScope($('#task-tags').value.split(',').map(x=>x.trim()).filter(Boolean)), people: $('#task-people').value.split(',').map(x=>x.trim()).filter(Boolean), parentTaskId: $('#task-parent').value || null }; try { if(input.status==='done' && input.acceptanceCriteria.some(item=>item.status!=='passed'||!item.evidence))return toast('不能标记完成','逐项实际通过并补齐证据；未通过请标记受阻。'); const saved = await api(id ? `/api/tasks/${id}` : scopedPath('/api/tasks'), { method: id ? 'PATCH' : 'POST', body: JSON.stringify(input) }); const leavesPersonScope = state.scopePerson && !(saved.people || []).some(person => person.toLowerCase() === state.scopePerson); if (leavesPersonScope) { state.currentTask = null; state.view = 'board'; history.replaceState(null, '', `${location.pathname}${location.search}`); } closeModal(); await refresh(); toast(id ? '任务已更新' : (input.parentTaskId ? '子任务已创建' : '主任务已创建')); if (!leavesPersonScope && (!id || state.detailOpen)) await openDetail(saved.id, false); } catch (e) { toast('保存失败', e.message); } }
 async function deleteTask() { const id = $('#task-id').value; if (!id || !confirm('确定删除这个任务吗？主任务的子任务也会一起删除。')) return; try { await api(`/api/tasks/${id}`, { method:'DELETE' }); closeModal(); goBack(); await refresh(); toast('任务已删除'); } catch (e) { toast('删除失败', e.message); } }
-function resourceCard(resource) { return `<div class="resource-item"><div><a href="${safeHref(resource.url)}" target="_blank" rel="noreferrer">${esc(resource.title)}</a><small>${esc(resource.url)}</small>${resource.note ? `<p>${esc(resource.note)}</p>` : ''}</div><button class="icon-action danger-text" data-remove-resource="${esc(resource.id)}" title="删除资料">×</button></div>`; }
+function resourceCard(resource) { return `<div class="resource-item"><div><a href="${safeHref(resource.url)}" data-preview-resource>${esc(resource.title)}</a><small>${esc(resource.url)}</small>${resource.note ? `<p>${esc(resource.note)}</p>` : ''}</div><button class="icon-action danger-text" data-remove-resource="${esc(resource.id)}" title="删除资料">×</button></div>`; }
 function resourceGroup(task, kind) { const resources = task.resourcesByKind?.[kind] || []; return `<section class="resource-group"><div class="resource-group-head"><div><h4>${resourceKinds[kind]}</h4><span>${resources.length ? `${resources.length} 项已关联` : '还没有关联资料'}</span></div></div>${resources.length ? `<div class="resource-list">${resources.map(resourceCard).join('')}</div>` : ''}<form class="resource-form" data-resource-kind="${kind}"><input name="title" required placeholder="资料名称，例如：PRD v2 / BUG-123" /><input name="url" required placeholder="链接或仓库相对路径" /><input name="note" placeholder="备注（可选）" /><button class="ghost" type="submit">＋ 关联</button></form></section>`; }
 function agentPanel(task) {
   const claim = task.claim; const assignee = task.assignee; const report = task.latestReport;
@@ -264,11 +316,11 @@ async function removeResource(id) { if (!confirm('确定移除这条关联资料
 function enableNotifications() { if (!('Notification' in window)) return toast('当前浏览器不支持通知'); Notification.requestPermission().then(p => toast(p === 'granted' ? '通知已开启' : '通知未开启', '每天 10:00 将提醒你查看待办')); }
 function handleEvent(evt) { try { const data = JSON.parse(evt.data); if (data.type === 'daily.reminder') { toast('早安，今天的任务准备好了', `待处理 ${data.count} 项 · 逾期 ${data.overdue} 项`); if (Notification.permission === 'granted') new Notification('ForgeaX 任务提醒', { body: `待处理 ${data.count} 项，逾期 ${data.overdue} 项，今天截止 ${data.dueToday} 项` }); } if (data.type?.startsWith('task.')) void refresh(); } catch {} }
 
-document.addEventListener('click', (e) => { const nav = e.target.closest('[data-view]'); if (nav) { state.view = nav.dataset.view; state.currentTask = null; history.replaceState(null, '', boardLocation()); render(); } const filter = e.target.closest('[data-filter]'); if (filter) { state.filter = filter.dataset.filter; $('#priority-filter').value = ['p0p1', 'urgent', 'high', 'normal', 'low'].includes(state.filter) ? state.filter : ''; state.view = 'board'; state.currentTask = null; render(); } const recent = e.target.closest('[data-recent-id]'); if (recent) void openDetail(recent.dataset.recentId); const back = e.target.closest('[data-back]'); if (back) goBack(); });
+document.addEventListener('click', (e) => { const resource = e.target.closest('[data-preview-resource]'); if (resource) { e.preventDefault(); void openResource(resource); return; } const nav = e.target.closest('[data-view]'); if (nav) { goBack(); state.view = nav.dataset.view; state.currentTask = null; history.replaceState(null, '', boardLocation()); render(); } const filter = e.target.closest('[data-filter]'); if (filter) { goBack(); state.filter = filter.dataset.filter; $('#priority-filter').value = ['p0p1', 'urgent', 'high', 'normal', 'low'].includes(state.filter) ? state.filter : ''; state.view = 'board'; state.currentTask = null; render(); } const recent = e.target.closest('[data-recent-id]'); if (recent) void openDetail(recent.dataset.recentId); const back = e.target.closest('[data-back]'); if (back) goBack(); });
 $('#add-acceptance').onclick=()=>appendAcceptance();
-$('#new-task').onclick = () => openNew(); $('#close-modal').onclick = closeModal; $('#cancel-form').onclick = closeModal; $('#delete-task').onclick = deleteTask; $('#task-form').onsubmit = submit; $('#notify-btn').onclick = enableNotifications; $('#logout-btn').onclick = () => void logout(); $('#refresh').onclick = () => void refresh(); $('#search').oninput = render; $('#tag-filter').onchange = () => { state.scopeTag = $('#tag-filter').value; const url = new URL(location.href); if (state.scopeTag) url.searchParams.set('tag', state.scopeTag); else url.searchParams.delete('tag'); url.hash = ''; history.replaceState(null, '', `${url.pathname}${url.search}`); state.filter = state.scopeTag ? 'all' : 'p0p1'; $('#priority-filter').value = state.scopeTag ? '' : 'p0p1'; state.currentTask = null; state.view = 'board'; render(); }; $('#priority-filter').onchange = () => { state.filter = $('#priority-filter').value || 'all'; render(); }; $('#modal').onclick = (e) => { if (e.target.id === 'modal') closeModal(); }; $('#date-label').textContent = new Date().toLocaleDateString('zh-CN', { month:'long', day:'numeric', weekday:'long' }); $('#priority-filter').value = state.scopeTag ? '' : 'p0p1';
-$('#person-filter').onchange = () => { state.scopePerson = $('#person-filter').value; const url = new URL(location.href); if (state.scopePerson) url.searchParams.set('person', state.scopePerson); else url.searchParams.delete('person'); url.hash = ''; history.replaceState(null, '', `${url.pathname}${url.search}`); state.currentTask = null; state.view = 'board'; render(); };
-window.addEventListener('hashchange', () => { const id = new URLSearchParams(location.hash.replace(/^#/, '')).get('task'); if (id) void openDetail(id, false); });
+$('#new-task').onclick = () => openNew(); $('#close-modal').onclick = closeModal; $('#cancel-form').onclick = closeModal; $('#delete-task').onclick = deleteTask; $('#task-form').onsubmit = submit; $('#notify-btn').onclick = enableNotifications; $('#logout-btn').onclick = () => void logout(); $('#refresh').onclick = () => void refresh(); $('#search').oninput = render; $('#tag-filter').onchange = () => { goBack(); state.scopeTag = $('#tag-filter').value; const url = new URL(location.href); if (state.scopeTag) url.searchParams.set('tag', state.scopeTag); else url.searchParams.delete('tag'); url.hash = ''; history.replaceState(null, '', `${url.pathname}${url.search}`); state.filter = state.scopeTag ? 'all' : 'p0p1'; $('#priority-filter').value = state.scopeTag ? '' : 'p0p1'; state.currentTask = null; state.view = 'board'; render(); }; $('#priority-filter').onchange = () => { state.filter = $('#priority-filter').value || 'all'; render(); }; $('#modal').onclick = (e) => { if (e.target.id === 'modal') closeModal(); }; $('#date-label').textContent = new Date().toLocaleDateString('zh-CN', { month:'long', day:'numeric', weekday:'long' }); $('#priority-filter').value = state.scopeTag ? '' : 'p0p1';
+$('#person-filter').onchange = () => { goBack(); state.scopePerson = $('#person-filter').value; const url = new URL(location.href); if (state.scopePerson) url.searchParams.set('person', state.scopePerson); else url.searchParams.delete('person'); url.hash = ''; history.replaceState(null, '', `${url.pathname}${url.search}`); state.currentTask = null; state.view = 'board'; render(); };
+window.addEventListener('hashchange', () => { const id = new URLSearchParams(location.hash.replace(/^#/, '')).get('task'); if (id) void openDetail(id, false); else if (state.detailOpen) goBack(); });
 const hashTask = new URLSearchParams(location.hash.replace(/^#/, '')).get('task'); if (hashTask) void openDetail(hashTask, false);
 let stopEvents;
 function startEvents() {
@@ -301,3 +353,10 @@ $('#metric-filter').onchange = () => { state.metric = $('#metric-filter').value;
 $('#include-tests').onchange = () => { state.includeTests = $('#include-tests').checked; render(); };
 
 $('#include-archives').onchange = () => { state.includeArchives = $('#include-archives').checked; render(); };
+
+$('#close-preview').onclick = closePreview;
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !$('#modal').classList.contains('hidden')) return;
+  if (!$('#resource-preview').classList.contains('hidden')) closePreview();
+  else if (state.detailOpen) goBack();
+});

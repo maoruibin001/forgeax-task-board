@@ -105,7 +105,7 @@ test('source overview uses the same filtered original IDs and snapshot as delive
   for (const stage of ['merged','partial','pending','unknown']) expect(html).toContain(`data-source-stage="${stage}"`);
   expect(html).toContain('data-source-task-id="d" data-source-task-stage="unknown"');
   expect(html).not.toContain('data-source-task-id="outside"');
-  expect(html).toContain('href="#" target="_blank" rel="noreferrer">&lt;source&gt;');
+  expect(html).toContain('href="#" data-preview-resource>&lt;source&gt;');
   expect(html).toContain('aria-label="已完成 2 / 4，50.0%"');
   view.node('#search').value = 'b'; view.render({metric:'verified'});
   html = view.node('#progress-overview').innerHTML;
