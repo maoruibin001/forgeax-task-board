@@ -98,8 +98,8 @@ function businessMinutes(since:number,now:number) {
   }
   return minutes;
 }
+// Monitoring metadata is independent of execution admission, including classification holds.
 export function reconcileBlock(task:any,at:string) {
-  if(task.blockPolicy?.classificationHold?.active===true)return false;
   if(!activeBlock(task)||!task.blockPolicy||!isKind(task.blockedKind))return false;
   const p=task.blockPolicy, policy=policies[task.blockedKind as BlockKind];
   const start=Date.parse(p.since), now=Date.parse(at);
@@ -121,7 +121,13 @@ export function blockMetrics(tasks:any[],at:string) {
   }
   const medianHours:any={};
   for(const [k,v] of Object.entries(durations)){const a=(v as number[]).sort((a,b)=>a-b);medianHours[k]=a.length?(a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2:null;}
+  const timed=active.filter(t=>isKind(t.blockedKind)&&(policies[t.blockedKind as BlockKind].slaHours!==null||t.blockedKind==='management_required'));
+  const overdue=timed.filter(t=>{const copy=structuredClone(t);if(copy.blockPolicy)copy.blockPolicy.escalation=null;return reconcileBlock(copy,at);});
   return {observedAt:at,stock:active.length,byKind,medianHours,
+    overdueKnown:overdue.length, escalationMissing:overdue.filter(t=>!t.blockPolicy?.escalation).length,
+    slaUnknownAge:timed.filter(t=>!Number.isFinite(Date.parse(t.blockPolicy?.since))).length,
+    overdueItems:overdue.map(t=>({id:t.id,title:t.title,kind:t.blockedKind,since:t.blockPolicy.since,
+      hold:t.blockPolicy.classificationHold?.active===true,escalation:t.blockPolicy.escalation??null})),
     slaBreaches:active.filter(t=>t.blockPolicy?.escalation).length,
     unknownAge:active.filter(t=>!t.blockPolicy?.since).length,
     boundary:'Escalation is a durable pending-handler event; it is not owner delivery or execution authority.'};
