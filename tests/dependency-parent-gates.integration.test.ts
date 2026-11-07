@@ -14,3 +14,10 @@ test('normal handle API never emits ready when parent M2 is pending; no revision
  const before=(await call('/api/tasks/'+p.id)).body;
  for(let i=0;i<2;i++){const r=await call('/api/tasks/'+p.id+'/block-policy',{operation:'handle',expectedRevision:before.blockRevision,actorId:'test-worker'});expect(r.status).toBe(200);expect(r.body.handlerOutcome).toBe('dependency_acceptance_not_satisfied');expect(r.body.status).toBe('blocked');expect(r.body.blockRevision).toBe(before.blockRevision);expect(r.body.history).toEqual(before.history);expect(r.body.acceptanceCriteria).toEqual(before.acceptanceCriteria);}
 });
+
+test('ordinary implementation AC pending does not prevent starting after an explicit dependency completes',async()=>{
+ const dep=(await call('/api/tasks',{title:'test upstream done',test:true,status:'done'})).body;
+ const t=(await call('/api/tasks',{title:'test ordinary implementation pending',test:true,status:'blocked',blockedKind:'dependency',blockedOn:[dep.id],acceptanceCriteria:[{id:'F1',criterion:'implement after work starts',status:'pending',evidence:''}]})).body;
+ const r=await call('/api/tasks/'+t.id+'/block-policy',{operation:'handle',expectedRevision:t.blockRevision,actorId:'test-worker'});
+ expect(r.status).toBe(200);expect(r.body.handlerOutcome).toBe('dependency_satisfied');expect(r.body.status).toBe('ready');expect(r.body.acceptanceCriteria).toEqual(t.acceptanceCriteria);expect(r.body.completedAt).toBeNull();
+});

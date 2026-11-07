@@ -16,3 +16,10 @@ test('pure dependency can reopen, evidenced parent criteria stay intact and noth
   const {parent,children}=fixture(criteria);const old=structuredClone(parent);const r=handleBlock(parent,[parent,...children],at);expect(r.outcome).toBe('dependency_satisfied');expect(parent.status).toBe('ready');expect(parent.acceptanceCriteria).toEqual(criteria);expect(parent.verification).toEqual(old.verification);expect(parent.blockPolicy.previousReasons.at(-1).reason).toBe(old.blockedReason);expect(parent.blockResolutions).toHaveLength(1);
  }
 });
+
+test('ordinary non-container can start after dependencies complete while implementation AC is pending',()=>{
+ const task:any={id:'ordinary-implementation',test:true,status:'blocked',blockedReason:'dependency only',history:[],acceptanceCriteria:[{id:'F1',criterion:'implementation to be done after start',status:'pending',evidence:''}]};
+ syncBlock(task,{},at,'dependency');task.blockPolicy.dependsOn=['upstream'];const ac=structuredClone(task.acceptanceCriteria);
+ const r=handleBlock(task,[task,{id:'upstream',test:true,status:'done'}],at);
+ expect(r.outcome).toBe('dependency_satisfied');expect(task.status).toBe('ready');expect(task.acceptanceCriteria).toEqual(ac);expect(task.completedAt).toBeUndefined();
+});

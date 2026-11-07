@@ -148,12 +148,15 @@ export function handleBlock(task:any, all:any[], at:string):{changed:boolean,out
     if(rows.some(r=>!r))return {changed:false,outcome:'dependency_source_unknown'};
     const open=rows.filter(r=>r.status!=='done');
     if(open.length)return {changed:false,outcome:'dependency_open',detail:{open:open.map(r=>r.id).slice(0,20)}};
-    // Finished children settle dependency state only. They cannot pass the parent's
-    // own registered acceptance/owner gates (for example M2) or erase that block.
-    const criteria=task.acceptanceCriteria;
-    if(criteria!==undefined&&!Array.isArray(criteria))return {changed:false,outcome:'dependency_acceptance_unknown'};
-    const unsettled=(criteria??[]).filter((c:any)=>!c||c.status!=='passed'||typeof c.evidence!=='string'||!c.evidence.trim());
-    if(unsettled.length)return {changed:false,outcome:'dependency_acceptance_not_satisfied',detail:{criteria:unsettled.map((c:any)=>({id:typeof c?.id==='string'?c.id:'unknown',status:typeof c?.status==='string'?c.status:'unknown'})).slice(0,50)}};
+    // The UI treats tasks with children as direction containers: their own
+    // rollup/owner acceptance remains independent of child completion. Ordinary
+    // tasks' implementation AC must not become a prerequisite to starting work.
+    if(all.some(child=>child.parentTaskId===task.id)){
+      const criteria=task.acceptanceCriteria;
+      if(criteria!==undefined&&!Array.isArray(criteria))return {changed:false,outcome:'dependency_acceptance_unknown'};
+      const unsettled=(criteria??[]).filter((c:any)=>!c||c.status!=='passed'||typeof c.evidence!=='string'||!c.evidence.trim());
+      if(unsettled.length)return {changed:false,outcome:'dependency_acceptance_not_satisfied',detail:{criteria:unsettled.map((c:any)=>({id:typeof c?.id==='string'?c.id:'unknown',status:typeof c?.status==='string'?c.status:'unknown'})).slice(0,50)}};
+    }
     return reopen('dependency_satisfied',{basis:explicit?'blockedOn':'children',dependencies:ids.slice(0,50)});
   }
   if(kind==='author_unknown'||kind==='needs_judgment'){
