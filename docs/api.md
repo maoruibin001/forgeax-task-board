@@ -189,7 +189,8 @@ summary without downloading full descriptions/history. See AGENTS.md and
 unknowns and lifecycle retry rules. Machine discovery: agent-guide.taskQueries.agentView.
 Historical time-window changes/deletion audit belongs to companion c83; until
 advertised in the normal guide it remains unavailable, not an HTTP200 fallback.
-# Blocked recovery observations (c982 candidate)
+
+## Blocked recovery observations (c982 candidate)
 
 `POST /api/tasks/:id/block-policy` with `operation:"review_recovery"`, the current
 `expectedRevision` and actual `actorId` records a deterministic observation in
@@ -205,9 +206,36 @@ acceptance, satisfied dependencies awaiting the original handler, and missing
 recovery evidence. A recorded historic claimant is labelled as a contact;
 `originalAuthorSessionId:null` remains unknown. `dispatchStatus:not_sent`, a
 source-observed claim, and unknown native first action/terminal are distinct.
-This observation does **not** implement the missing normal original-session
-resume transport. That adapter and its real acceptance remain a separate open
-part of c982; no new-author fallback is authorized by this metadata.
+`request_recovery` on the same revision-guarded route accepts
+`recovery:{authorResourceId,evidenceResourceIds,condition}`. The author resource
+must contain a same-task structured `author.sessionId`; evidence must exist and
+be newer than the blocked episode. Hard gates, pauses, unknown source age,
+unsatisfied dependencies and independent parent acceptance cannot request
+continuation. It keeps blocked, creates one stable recovery basis and does not
+approve execution. A different request cannot overwrite an unresolved one.
+
+The compact workbench projection carries `recoveryRequest` so only pending
+requests need full blocked detail. The existing Refill worker admits those
+requests only through the **reuse** route. The Workbench adapter matches the
+explicit author with one same-task released native journal mapping, checks the
+original admission/permit/context and native full command/background idle
+state, resumes that exact thread/session, attaches its real process and fresh
+claim, then invokes the original guarded start. Resume and start preserve the
+existing model/effort. Missing, busy or ambiguous provenance never falls back
+to a new author/create; any unknown start stays in the original journal.
+
+`recovery_receipt` accepts `{receipt:{basis,operationKey,status,expectedClaim,
+observerRef?,firstAction?,terminal?,noInFlightVerified?}}`. States distinguish
+pending, sent/awaiting action, native source-reported action and terminal.
+Observed receipts point to `d19_follow_tracks:<operationKey>`, retain exact
+claim identity, are idempotent under a fresh revision and cannot regress a
+terminal/action record. Native event projection retains IDs/times only.
+These are attributed producer reports (`taskBoardNativeVerified:false`), not
+Task Board native authentication, actual-running inference or independent
+acceptance. Existing follow-through observations and a non-author check remain
+necessary. No receipt clears a gate, completes a task, releases a permit or
+sends a notification. Normal adoption and real acceptance remain pending until
+recorded against the sealed candidate.
 
 Release and lease expiry now end the claim atomically while retaining an
 unresolved blocked state/reason. A released ordinary claim without a blocker

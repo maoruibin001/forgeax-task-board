@@ -10,6 +10,7 @@ export function workbenchTask(task: any) {
     ? Object.fromEntries(keys.map(key => [key, text(value[key], 120)])) : null;
   return {...selected, title:text(task.title,160), result:text(task.result,200), blockedReason:text(task.blockedReason,300),
     test:task.test === true, tags:task.tags,
+    recoveryRequest:task.blockPolicy?.recoveryRequest??null,
     assignee:fields(task.assignee,['kind','id','name']),
     claim:fields(task.claim,['agentId','sessionId','claimedAt','leaseUntil']),
     acceptanceCriteria:Array.isArray(task.acceptanceCriteria)

@@ -8,6 +8,28 @@ const base=`http://127.0.0.1:${port}`;let child:any;
 async function call(path:string,body?:any,method='POST'){const r=await fetch(base+path,{method:body?method:'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json() as any};}
 beforeAll(async()=>{child=Bun.spawn([process.execPath,join(root,'server.ts')],{cwd:root,env:{...process.env,PORT:String(port),TASK_BOARD_HOST:'127.0.0.1',TASK_BOARD_DATA_DIR:dir,TASK_BOARD_REQUIRED_TAG:'',TASK_BOARD_AUTH_USER:'',TASK_BOARD_AUTH_PASSWORD:''},stdout:'ignore',stderr:'pipe'});for(let n=0;n<80;n++){try{if((await fetch(base+'/api/summary')).ok)return;}catch{}await Bun.sleep(25);}throw Error('fixture startup failed');});
 afterAll(async()=>{child?.kill('SIGTERM');await child?.exited;await rm(dir,{recursive:true,force:true});});
+test('normal CAS recovery request and receipt stay source-reported and do not change task acceptance',async()=>{
+ const a=await call('/api/tasks',{title:'c982 synthetic requested recovery',test:true,status:'blocked',blockedReason:'software failure',projectSlug:'persona'}),id=a.body.id;
+ await Bun.sleep(5); // New evidence must actually be later than the blocked episode.
+ const author=await call('/api/tasks/'+id+'/resources',{actorId:'original',kind:'acceptance_artifact',title:'original identity',url:'test://original',note:JSON.stringify({taskId:id,author:{sessionId:'original-session'}})});
+ const authorId=author.body.resources.at(-1).id;
+ const proof=await call('/api/tasks/'+id+'/resources',{actorId:'original',kind:'acceptance_artifact',title:'new source',url:'test://new-source'});
+ const body={operation:'request_recovery',actorId:'coordinator',expectedRevision:proof.body.blockRevision,
+   recovery:{authorResourceId:authorId,evidenceResourceIds:[proof.body.resources.at(-1).id],condition:'new software source verified'}};
+ const requested=await call('/api/tasks/'+id+'/block-policy',body);expect(requested.status).toBe(200);expect(requested.body.status).toBe('blocked');
+ const r=requested.body.blockPolicy.recoveryRequest;expect(r.state).toBe('pending');expect(r.authorSessionId).toBe('original-session');
+ const page=await call('/api/tasks?view=workbench&projectSlug=persona&limit=100');expect(page.body.items.find((t:any)=>t.id===id).recoveryRequest.basis).toBe(r.basis);
+ const repeat=await call('/api/tasks/'+id+'/block-policy',{...body,expectedRevision:requested.body.blockRevision});expect(repeat.body.history).toEqual(requested.body.history);
+ const identity={agentId:'original',sessionId:'original-session',process:'fixture',cwd:root};
+ const claim=await call('/api/tasks/'+id+'/claim',identity);expect(claim.status).toBe(200);
+ const receipt={basis:r.basis,operationKey:'c'.repeat(64),status:'accepted',expectedClaim:identity};
+ const accepted=await call('/api/tasks/'+id+'/block-policy',{operation:'recovery_receipt',actorId:'original',expectedRevision:claim.body.blockRevision,receipt});
+ expect(accepted.body.blockPolicy.recoveryRequest.state).toBe('sent_awaiting_first_action');expect(accepted.body.status).toBe('claimed');expect(accepted.body.progress).toBe(0);
+ const observed=await call('/api/tasks/'+id+'/block-policy',{operation:'recovery_receipt',actorId:'original',expectedRevision:accepted.body.blockRevision,
+  receipt:{...receipt,status:'observed',observerRef:'d19_follow_tracks:'+receipt.operationKey,firstAction:{turnId:'native-fixture',eventId:'fixture-item',at:1}}});
+ expect(observed.body.blockPolicy.recoveryRequest.state).toBe('first_action_reported');expect(observed.body.blockPolicy.recoveryRequest.receipt.taskBoardNativeVerified).toBe(false);
+ expect(observed.body.status).toBe('claimed');expect(observed.body.acceptanceCriteria).toEqual(a.body.acceptanceCriteria);
+});
 test('blocked recovery: no lease theft, atomic release, CAS review and original same-task reclaim',async()=>{
  const a=await call('/api/tasks',{title:'c982 synthetic recovery',test:true,status:'blocked',blockedReason:'software condition still unresolved',projectSlug:'persona'});
  const id=a.body.id,identity={agentId:'original-fixture',sessionId:'original-session',process:'fixture-process',cwd:root};

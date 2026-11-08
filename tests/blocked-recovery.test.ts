@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {claimHeld,endClaim,reviewRecovery} from '../blocked-recovery';
+import {claimHeld,endClaim,reviewRecovery,requestRecovery,recoveryReceipt} from '../blocked-recovery';
 import {handleBlock,syncBlock} from '../block-policy';
 const at='2026-11-08T03:00:00Z';
 function task(kind='unclassified') {
@@ -46,4 +46,34 @@ test('hard budget/owner/device gates and pauses stay held; parent independent ac
 test('new reason/source is rechecked but cannot auto-clear a gate; new pause is observed',()=>{
  const t=task();reviewRecovery(t,[t],at);t.blockedReason='new sourced blocker';expect(reviewRecovery(t,[t],at)).toBe(true);
  t.tags=['iter-next'];expect(reviewRecovery(t,[t],at)).toBe(true);expect(t.blockPolicy.recoveryReview.state).toBe('held');
+});
+test('explicit recovery request needs same-task author and new evidence; source observations cannot open hard gates',()=>{
+ const t=task();t.id='same-task';t.resources=[{id:'author',note:JSON.stringify({taskId:t.id,author:{sessionId:'original'}})},
+   {id:'new-proof',addedAt:'2026-11-08T03:01:00Z'}];
+ const input={actorId:'coordinator',recovery:{authorResourceId:'author',evidenceResourceIds:['new-proof'],condition:'new actual evidence'}};
+ const later='2026-11-08T03:02:00Z';
+ expect(requestRecovery(t,input,later)).toBeNull();const saved=JSON.stringify(t);
+ expect(requestRecovery(t,input,later)).toBeNull();expect(JSON.stringify(t)).toBe(saved);expect(t.status).toBe('blocked');
+ expect(requestRecovery(t,{...input,recovery:{...input.recovery,condition:'changed'}},later)).toBe('original_recovery_request_must_be_reconciled');
+ for(const kind of ['owner_decision','gate_conflict','explicit_pause','next_iteration']){
+  const hold=structuredClone(t);hold.blockedKind=kind;expect(requestRecovery(hold,input,later)).toBe('recovery_gate_held');
+ }
+ const stale=structuredClone(t);stale.resources[1].addedAt='2026-11-08T02:59:00Z';expect(requestRecovery(stale,input,later)).toBe('new_recovery_evidence_required');
+ const unknown=structuredClone(t);unknown.blockPolicy.since=null;expect(requestRecovery(unknown,input,later)).toBe('block_source_time_unknown');
+});
+test('recovery receipts distinguish accepted/claim from native source action/terminal; unknown never grants or regresses',()=>{
+ const t=task();t.blockPolicy.recoveryRequest={basis:'b'.repeat(64),authorSessionId:'original'};
+ const claim={agentId:'worker',sessionId:'original',process:'fixture',cwd:'/test',leaseUntil:'2026-11-08T03:10:00Z'};
+ t.claim=claim;
+ const receipt:any={basis:'b'.repeat(64),operationKey:'a'.repeat(64),expectedClaim:claim,status:'accepted'};
+ expect(recoveryReceipt(t,{actorId:'worker',receipt},at)).toBeNull();expect(t.blockPolicy.recoveryRequest.state).toBe('sent_awaiting_first_action');
+ expect(t.blockPolicy.recoveryRequest.receipt.executionAuthorized).toBe(false);
+ receipt.status='observed';receipt.observerRef='d19_follow_tracks:'+receipt.operationKey;
+ receipt.firstAction={turnId:'real-turn',eventId:'real-item',at:1};
+ expect(recoveryReceipt(t,{actorId:'worker',receipt},at)).toBeNull();expect(t.blockPolicy.recoveryRequest.state).toBe('first_action_reported');
+ receipt.terminal={turnId:'real-turn',eventId:'real-terminal',at:2};
+ expect(recoveryReceipt(t,{actorId:'worker',receipt},at)).toBeNull();expect(t.status).toBe('blocked');
+ expect(t.blockPolicy.recoveryRequest.state).toBe('terminal_reported');expect(t.blockPolicy.recoveryRequest.receipt.taskBoardNativeVerified).toBe(false);
+ delete receipt.terminal;expect(recoveryReceipt(t,{actorId:'worker',receipt},at)).toBe('native_terminal_receipt_must_not_regress');
+ expect(recoveryReceipt(t,{actorId:'other',receipt},at)).toBe('original_recovery_claim_required');
 });
