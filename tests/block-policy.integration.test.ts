@@ -8,6 +8,27 @@ const base=`http://127.0.0.1:${port}`;let child:any;
 async function call(path:string,body?:any,method='POST'){const r=await fetch(base+path,{method:body?method:'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json() as any};}
 beforeAll(async()=>{child=Bun.spawn([process.execPath,join(root,'server.ts')],{cwd:root,env:{...process.env,PORT:String(port),TASK_BOARD_HOST:'127.0.0.1',TASK_BOARD_DATA_DIR:dir,TASK_BOARD_REQUIRED_TAG:'',TASK_BOARD_AUTH_USER:'',TASK_BOARD_AUTH_PASSWORD:''},stdout:'ignore',stderr:'pipe'});for(let n=0;n<80;n++){try{if((await fetch(base+'/api/summary')).ok)return;}catch{}await Bun.sleep(25);}throw Error('fixture startup failed');});
 afterAll(async()=>{child?.kill('SIGTERM');await child?.exited;await rm(dir,{recursive:true,force:true});});
+test('blocked recovery: no lease theft, atomic release, CAS review and original same-task reclaim',async()=>{
+ const a=await call('/api/tasks',{title:'c982 synthetic recovery',test:true,status:'blocked',blockedReason:'software condition still unresolved',projectSlug:'persona'});
+ const id=a.body.id,identity={agentId:'original-fixture',sessionId:'original-session',process:'fixture-process',cwd:root};
+ const owned=await call('/api/tasks/'+id+'/claim',identity);expect(owned.status).toBe(200);
+ const blocked=await call('/api/tasks/'+id+'/progress',{agentId:identity.agentId,status:'blocked',progress:10,note:'software condition still unresolved'});
+ const stolen=await call('/api/tasks/'+id+'/claim',{...identity,agentId:'other',sessionId:'other'});expect(stolen.status).toBe(409);
+ expect((await call('/api/tasks/'+id)).body.claim).toEqual(blocked.body.claim);
+ const released=await call('/api/tasks/'+id+'/release',{agentId:identity.agentId,note:'preserve actual blocker'});
+ expect(released.body.status).toBe('blocked');expect(released.body.claim).toBeNull();expect(released.body.blockedReason).toBe('software condition still unresolved');
+ const before=released.body.blockRevision;
+ const reviewed=await call('/api/tasks/'+id+'/block-policy',{operation:'review_recovery',actorId:'scheduler:d22-01',expectedRevision:before});
+ expect(reviewed.body.blockPolicy.recoveryReview.state).toBe('needs_recovery_evidence');
+ expect(reviewed.body.blockPolicy.recoveryReview.nextResponsible.recordedContactSessionId).toBe(identity.sessionId);
+ expect((await call('/api/tasks/'+id+'/block-policy',{operation:'review_recovery',actorId:'scheduler:d22-01',expectedRevision:before})).status).toBe(409);
+ const repeat=await call('/api/tasks/'+id+'/block-policy',{operation:'review_recovery',actorId:'scheduler:d22-01',expectedRevision:reviewed.body.blockRevision});
+ expect(repeat.body.history).toEqual(reviewed.body.history);
+ const reclaimed=await call('/api/tasks/'+id+'/claim',identity);expect(reclaimed.status).toBe(200);
+ expect(reclaimed.body.claim.sessionId).toBe(identity.sessionId);expect(reclaimed.body.progress).toBe(10);
+ const action=await call('/api/tasks/'+id+'/progress',{agentId:identity.agentId,progress:15,note:'first substantive fixture action, not a real native turn'});
+ expect(action.body.history.at(-1).type).toBe('progress');expect(action.body.history.at(-1).note).toContain('fixture');
+});
 test('normal create, patch and progress blocked paths all assign kind and owner; invalid input has no mutation',async()=>{
  const guide=await call('/api/agent-guide');expect(guide.body.blockPolicy.schemaVersion).toBe(1);
  const a=await call('/api/tasks',{title:'D22 synthetic create',test:true,status:'blocked',projectSlug:'persona'});expect(a.body.blockedKind).toBe('unclassified');expect(a.body.blockPolicy.owner).toBe('scheduler');

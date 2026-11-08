@@ -142,6 +142,8 @@ export function handleBlock(task:any, all:any[], at:string):{changed:boolean,out
   if(!activeBlock(task)||!task.blockPolicy||task.blockPolicy.resolvedAt!==null)return {changed:false,outcome:'not_blocked'};
   if(task.blockPolicy.classificationHold?.active===true)return {changed:false,outcome:'classification_gate_review_required'};
   const before=structuredClone(task), kind=task.blockedKind, now=Date.parse(at);
+  // Blocking a task does not relinquish its live execution lease.
+  if(task.claim&&(!Number.isFinite(Date.parse(task.claim.leaseUntil))||Date.parse(task.claim.leaseUntil)>now))return {changed:false,outcome:'claim_live'};
   const reopen=(outcome:string,detail:any)=>{
     task.status='ready';task.claim=null;task.assignee=null;
     // The previous block reason belongs to the closed episode; a lingering reason keeps refill from picking it up.

@@ -189,3 +189,30 @@ summary without downloading full descriptions/history. See AGENTS.md and
 unknowns and lifecycle retry rules. Machine discovery: agent-guide.taskQueries.agentView.
 Historical time-window changes/deletion audit belongs to companion c83; until
 advertised in the normal guide it remains unavailable, not an HTTP200 fallback.
+# Blocked recovery observations (c982 candidate)
+
+`POST /api/tasks/:id/block-policy` with `operation:"review_recovery"`, the current
+`expectedRevision` and actual `actorId` records a deterministic observation in
+`blockPolicy.recoveryReview`. Discover support in `agent-guide.blockPolicy.recoveryReview`
+before calling. It does not classify, clear a gate, dispatch, notify, claim or
+approve work. A stale revision returns 409. Identical substantive source evidence
+does not append another history event or advance `checkedAt`; that timestamp is
+the last substantive review, not a heartbeat. The existing ten-minute Workbench
+policy worker is the only automatic caller added by this candidate.
+
+The record separates held gates, live/unknown claims, independent parent
+acceptance, satisfied dependencies awaiting the original handler, and missing
+recovery evidence. A recorded historic claimant is labelled as a contact;
+`originalAuthorSessionId:null` remains unknown. `dispatchStatus:not_sent`, a
+source-observed claim, and unknown native first action/terminal are distinct.
+This observation does **not** implement the missing normal original-session
+resume transport. That adapter and its real acceptance remain a separate open
+part of c982; no new-author fallback is authorized by this metadata.
+
+Release and lease expiry now end the claim atomically while retaining an
+unresolved blocked state/reason. A released ordinary claim without a blocker
+still returns ready. A blocked task's live or malformed lease cannot be replaced
+by a second claim or cleared by the deterministic dependency handler. Expiry of
+a blocked claim clears responsibility and preserves its block episode. Explicit
+block resolution remains with the existing revision-guarded handler or an
+authorized ordinary task update; release alone proves no resolution.
