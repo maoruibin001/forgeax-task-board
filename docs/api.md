@@ -27,6 +27,10 @@ AI 应先读取无需认证的 `GET /.well-known/forgeax-task-board`，再按其
 | GET | `/api/events` | SSE 实时事件流 |
 | GET (Upgrade) | `/api/events/ws` | 同源 WebSocket 实时事件流，与 SSE 相同事件；网页默认使用，不占 HTTP/1 请求槽 |
 
+## 条件完成原领取
+
+`POST /api/tasks/:id/complete-if-claim` 必须传 `expectedClaim`，其中 `taskId`、`agentId`、`sessionId`、`process`、`cwd`、`claimedAt` 与该领取的 `claimEventId` 均须与当前有效 claim 和最近领取事件一致，且外层 `agentId` 相同。服务在完成前同一处理步骤内检查身份、claim episode 与未过期租约，成功响应 `conditionalComplete` 含 version=1、taskId、claimEventId 、claimedAt 和 saveCompleted=true；返回成功前等待原保存流程完成，不能作为断电 fsync 保证。保存异常返回 503 且结果 unknown；不符或未知返回 409，不修改任务。原验收标准/结果门仍生效。原 `complete` 入口保持原完成行为；旧版服务对新入口返回 405，不产生完成副作用；响应未知时先读取任务及历史对账，不重试。`/api/agent-guide` 的 `completion.conditionalClaimComplete=1` 表示此契约存在，客户端不得把不支持该字段的旧服务当成已校验。
+
 ## 标签作用域
 
 `tag` 是大小写不敏感的精确匹配，不是全文搜索。以下接口都支持标签作用域：
