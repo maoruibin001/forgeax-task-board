@@ -49,6 +49,8 @@ curl -fsS --user "$TASK_BOARD_USER:$TASK_BOARD_PASSWORD" \
 4. 执行期间通过 `progress` 写入阶段、进度和证据；约 20 分钟续租一次，租约默认 30 分钟。
 5. 完成时调用 `complete`；无法继续时明确调用 `progress` 标记 blocked，或调用 `release` 释放。不要只停止进程而不更新待办。
 
+需要确保由当前领取周期完成时，使用 `POST /api/tasks/<taskId>/complete-if-claim`，传非空实际 `result`、当前 `agentId` 和 `expectedClaim`。后者包含任务 ID、领取的 `agentId`、`sessionId`、`process`、`cwd`、`claimedAt` 及该次 claimed 历史事件的 `claimEventId`。成功须核对响应中的 `conditionalComplete` 版本和领取信息；原逐项验收门仍生效。旧服务对这个新入口返回 405，不能回退到无条件 `complete`；保存异常或响应丢失应先读取原任务和历史对账，不自动重试。该回执说明正常保存调用完成，不代表断电持久或业务独立验收完成。
+
 领取示例：
 
 ```bash
