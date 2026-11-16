@@ -8,7 +8,7 @@ import { workbenchPage } from './task-projection';
 import { deliveryPage } from './delivery-metadata';
 import type { ServerWebSocket } from 'bun';
 import { join, dirname, resolve } from 'node:path';
-import { chmod, mkdir } from 'node:fs/promises';
+import { chmod, mkdir, rename } from 'node:fs/promises';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const ROOT = import.meta.dir;
@@ -130,7 +130,7 @@ async function save() {
   const tmp = `${DATA_FILE}.tmp`;
   await Bun.write(tmp, JSON.stringify(tasks, null, 2));
   await chmod(tmp, 0o600);
-  await Bun.$`mv ${tmp} ${DATA_FILE}`;
+  await rename(tmp, DATA_FILE);
 }
 function enqueueSave() { saveQueue = saveQueue.then(save, save); return saveQueue; }
 function persist() { clearTimeout(saveTimer); saveTimer = setTimeout(() => void enqueueSave().catch((error) => console.error('[task-board] save failed', error)), 30); }
