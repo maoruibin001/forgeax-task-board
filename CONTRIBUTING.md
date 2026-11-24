@@ -40,3 +40,8 @@ bun test ./tests
 - `people[]` 是人工负责人或协作者，可以有多人。
 - `claim` 是当前唯一的 Agent 执行租约。
 - 人员筛选是协作视图，不是权限控制；若要增加身份认证或 RBAC，请在 PR 中明确安全边界和迁移策略。
+
+To include the optional Python workbench integration test, set
+`TASK_BOARD_WORKBENCH_DIR` to the directory containing `task_center.py` before
+running `bun test ./tests`. The test uses `python3` by default. Set
+`TASK_BOARD_PYTHON` to select another interpreter.

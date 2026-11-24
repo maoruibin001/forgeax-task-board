@@ -59,7 +59,9 @@ test('blocked, release, re-claim and completion are distinct; old progress never
   expect(row.status).toBe('blocked'); expect(row.latestReport.type).toBe('blocked'); expect(row.blockedReason).toBe('TEST blocked for input');
   await request(`/api/tasks/${task.id}/release`,'POST',{agentId:worker.agentId,note:'TEST handoff'});
   row = (await snapshot()).tasks.find((t:any)=>t.id===task.id);
-  expect(row.status).toBe('ready'); expect(row.claim).toBeNull(); expect(row.latestReport.type).toBe('released');
+  expect(row.status).toBe('blocked'); expect(row.claim).toBeNull(); expect(row.latestReport.type).toBe('released');
+  expect(row.blockedReason).toBe('TEST blocked for input');
+  await request('/api/tasks/'+task.id,'PATCH',{status:'ready',actorId:'test-coordinator'});
   await request(`/api/tasks/${task.id}/claim`,'POST',worker);
   row = (await snapshot()).tasks.find((t:any)=>t.id===task.id);
   expect(row.latestReport).toBeNull(); expect(row.progress).toBe(23);

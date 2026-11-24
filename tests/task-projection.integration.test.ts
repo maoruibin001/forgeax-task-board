@@ -60,9 +60,9 @@ test('empty filtered source is explicit complete zero, reads do not mutate tasks
   expect(p.data.items).toEqual([]);expect(p.data.total).toBe(0);expect(p.data.next_cursor).toBeNull();expect(p.data.sourceUpdatedAt).toBeNull();
   expect((await read('/api/tasks/'+rows[0].id)).data).toEqual(before);
 });
-test('Python workbench adapter consumes complete real candidate HTTP pages with a >8MiB legacy dump',async()=>{
+const adapterSource = process.env.TASK_BOARD_WORKBENCH_DIR;
+test.skipIf(!adapterSource)('Python workbench adapter consumes complete real candidate HTTP pages with a >8MiB legacy dump',async()=>{
   const text=await(await fetch(base+'/api/tasks')).text();expect(Buffer.byteLength(text)).toBeGreaterThan(8*1024*1024);
-  const source=join(root,'..','workbench');
   const script=`import sys,json,tempfile,pathlib
 sys.path.insert(0,sys.argv[1]);import task_center
 with tempfile.TemporaryDirectory(prefix='test-wb-cross-runtime-') as tmp:
@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='test-wb-cross-runtime-') as tmp:
  assert task_center.MAX_SOURCE_BYTES==8*1024*1024
  print(json.dumps({'test':True,'available':r['available'],'total':r['total'],'sourceUpdatedAt':r['sourceUpdatedAt'],'perResponseGuard':task_center.MAX_SOURCE_BYTES}))
 `;
-  const python=Bun.spawn(['/opt/homebrew/bin/python3','-c',script,source,base],{stdout:'pipe',stderr:'pipe'});
+  const python=Bun.spawn([process.env.TASK_BOARD_PYTHON || 'python3','-c',script,adapterSource!,base],{stdout:'pipe',stderr:'pipe'});
   const [out,error,code]=await Promise.all([new Response(python.stdout).text(),new Response(python.stderr).text(),python.exited]);
   if(code!==0)throw Error(error);expect(JSON.parse(out).total).toBe(204);
 });

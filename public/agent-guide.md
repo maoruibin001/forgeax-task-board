@@ -219,8 +219,8 @@ curl -fsS -X POST 'http://localhost:19080/api/tasks/TASK_ID/claim' -H 'Content-T
 Read claim back, perform a real first action, then report it. Renew before expiry.
 POST `progress` with `{agentId,progress,note}`; blocked reports also set
 `status:blocked,blockedKind`. POST `renew` with `{agentId,note}`. POST `release`
-with `{agentId,note}` returns ready; retain a real block via normal PATCH after
-release when necessary. POST `complete` with `{agentId,result}` only after actual
+with `{agentId,note}` retains an existing block and otherwise returns ready.
+Use an explicit PATCH to reopen a blocked task after resolving the blocker. POST `complete` with `{agentId,result}` only after actual
 acceptance; pending/failed AC returns 409. Independent verification is a separate
 POST `verification` with current `expectedBasis`, reviewer and evidence.
 
