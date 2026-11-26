@@ -15,7 +15,7 @@ test('missing, unfamiliar and conflicting stages remain unknown; module pending 
   }
   expect(taskSourceStage({tags:['stage-partially-merged','stage-wb-pending']}).stage).toBe('partial');
   expect(taskSourceStage({tags:[' STAGE-MERGED ','stage-merged']}).stage).toBe('merged');
-  expect(taskSourceStage({}).reason).toContain('未登记');
+  expect(taskSourceStage({}).reason).toContain('No explicit source-stage tag recorded');
 });
 
 test('one ticket counts once regardless of resources, sessions or children; delivery metrics stay independent', () => {

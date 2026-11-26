@@ -1,3 +1,4 @@
+import { loadPanelTranslations, panelEnglish, panelWriteError } from './panel-language';
 import {claimHeld, endClaim, reviewRecovery, requestRecovery, recoveryReceipt} from './blocked-recovery';
 import {agentView} from './agent-view';
 import {syncBlock, validateKind, blockRevision, backfill, reconcileBlock, blockMetrics, handleBlock, recordHandler, registerStage, stageView, claimStage, stageReceipt, reconcileStage, classifyBlock, reserveClassificationEffect} from './block-policy';
@@ -6,6 +7,7 @@ import { parseAcceptance, completionError, type AcceptanceCriterion } from './ac
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
 import { workbenchPage } from './task-projection';
 import { deliveryPage } from './delivery-metadata';
+import { boardAcceptanceEvidence, firstBoardAcceptance, recordBoardAcceptance } from './completion-evidence';
 import type { ServerWebSocket } from 'bun';
 import { join, dirname, resolve } from 'node:path';
 import { chmod, mkdir, rename } from 'node:fs/promises';
@@ -14,6 +16,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 const ROOT = import.meta.dir;
 const DATA_DIR = process.env.TASK_BOARD_DATA_DIR ? resolve(process.env.TASK_BOARD_DATA_DIR) : join(ROOT, 'data');
 const DATA_FILE = join(DATA_DIR, 'tasks.json');
+const panelTranslations = await loadPanelTranslations(join(DATA_DIR, 'panel-english.json'));
 const PORT = Number(process.env.PORT ?? 19080);
 const LEASE_MS = 30 * 60 * 1000;
 const TZ = process.env.TASK_TIMEZONE ?? 'Asia/Shanghai';
@@ -38,7 +41,7 @@ type Task = {
   claim: { agentId: string; sessionId?: string; process?: string; cwd?: string; claimedAt: string; leaseUntil: string } | null;
   parentTaskId: string | null; resources: TaskResource[]; acceptanceCriteria: AcceptanceCriterion[];
   test?: boolean; verification?: Verification; blockedKind?: any; blockPolicy?: any; blockCohort?: any; blockResolutions?: any[];
-  completedAt: string | null; completedBy: string | null; result: string; blockedReason: string; progress: number; history: TaskEvent[];
+  completedAt: string | null; firstAcceptedAt?: string | null; completedBy: string | null; result: string; blockedReason: string; progress: number; history: TaskEvent[];
 };
 
 const priorityRank: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
@@ -56,9 +59,9 @@ function compareTasks(a: Task, b: Task) {
 }
 
 const seed: Task[] = [
-  makeTask({ title: '定义本周最重要的三个目标', description: '把本周工作拆成可执行的结果。', priority: 'urgent', deadline: todayAt(18), tags: ['planning'] }),
-  makeTask({ title: '为 Hellforge 补一轮浏览器验收', description: '验证启动、Play、核心战斗和错误日志。', priority: 'high', projectSlug: 'hellforge', deadline: addDays(1, 17), tags: ['qa', 'hellforge'] }),
-  makeTask({ title: '整理 Agent 任务协作规则', description: '记录领取、续租、阻塞和交付格式。', priority: 'normal', tags: ['agents'] }),
+  makeTask({ title: 'Define the three most important goals for this week', description: 'Break this week’s work into actionable outcomes.', priority: 'urgent', deadline: todayAt(18), tags: ['planning'] }),
+  makeTask({ title: 'Run browser acceptance for Hellforge', description: 'Verify startup, Play, core combat, and error logs.', priority: 'high', projectSlug: 'hellforge', deadline: addDays(1, 17), tags: ['qa', 'hellforge'] }),
+  makeTask({ title: 'Document Agent task collaboration rules', description: 'Document claim, renewal, blocking, and delivery formats.', priority: 'normal', tags: ['agents'] }),
 ];
 
 function todayAt(hour: number) { const d = new Date(); d.setHours(hour, 0, 0, 0); return d.toISOString(); }
@@ -105,7 +108,15 @@ function makeTask(input: Partial<Task> & Pick<Task, 'title'>): Task {
   const t = now();
   const task = { test: input.test === true, id: crypto.randomUUID(), title: input.title, description: input.description ?? '', status: input.status ?? 'ready', priority: input.priority ?? 'normal', createdAt: input.createdAt ?? t, updatedAt: t, deadline: input.deadline ?? null, tags: normalizeTags(input.tags), people: normalizePeople(input.people), projectSlug: input.projectSlug ?? '', assignee: input.assignee ?? null, claim: input.claim ?? null, parentTaskId: normalizeParentId(input.parentTaskId), resources: normalizeResources(input.resources), acceptanceCriteria: parseAcceptance(input.acceptanceCriteria ?? []).criteria, completedAt: null, completedBy: null, result: input.result ?? '', blockedReason: String(input.blockedReason ?? ''), progress: input.progress ?? 0, history: input.history ?? [] } as Task;
   syncBlock(task, {}, t, input.blockedKind, input.blockedOn);
-  task.history.push({ id: crypto.randomUUID(), type: 'created', at: t, actor: String((input as any).actorId || 'human') });
+  const actor = String((input as any).actorId || 'human');
+  task.history.push({ id: crypto.randomUUID(), type: 'created', at: t, actor });
+  if (task.status === 'done') {
+    task.firstAcceptedAt = t;
+    task.completedAt = t;
+    task.completedBy = actor;
+    task.progress = 100;
+    record(task, 'completed', actor, task.result, 100, t);
+  }
   return task;
 }
 
@@ -122,7 +133,7 @@ async function load() {
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
     tasks = seed; await save();
   }
-  tasks = tasks.map((task) => ({ ...task, parentTaskId: normalizeParentId(task.parentTaskId), resources: normalizeResources(task.resources), acceptanceCriteria: task.acceptanceCriteria === undefined ? [] : (parseAcceptance(task.acceptanceCriteria).error ? [{id:'invalid-record',criterion:'原验收记录格式异常，须核对恢复',status:'pending',evidence:''}] : parseAcceptance(task.acceptanceCriteria).criteria) }));
+  tasks = tasks.map((task) => ({ ...task, parentTaskId: normalizeParentId(task.parentTaskId), resources: normalizeResources(task.resources), acceptanceCriteria: task.acceptanceCriteria === undefined ? [] : (parseAcceptance(task.acceptanceCriteria).error ? [{id:'invalid-record',criterion:'The original acceptance record is invalid. Review it and restore the criteria.',status:'pending',evidence:''}] : parseAcceptance(task.acceptanceCriteria).criteria) }));
   expireLeases();
 }
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -142,11 +153,11 @@ function broadcast(event: unknown) {
   for (const c of clients) { try { c.enqueue(data); } catch { clients.delete(c); } }
   for (const socket of eventSockets) { try { socket.send(payload); } catch { eventSockets.delete(socket); } }
 }
-function record(t: Task, type: TaskEvent['type'], actor: string, note?: string, progress?: number) { t.history ??= []; t.history.push({ id: crypto.randomUUID(), type, at: now(), actor, ...(note ? { note } : {}), ...(progress === undefined ? {} : { progress }) }); }
+function record(t: Task, type: TaskEvent['type'], actor: string, note?: string, progress?: number, at = now()) { t.history ??= []; t.history.push({ id: crypto.randomUUID(), type, at, actor, ...(note ? { note } : {}), ...(progress === undefined ? {} : { progress }) }); }
 function touch(t: Task) {
   const v = t.verification;
   if (v && !['pending','invalidated'].includes(v.status) && (v.basis !== verificationBasis(t) || t.status !== 'done')) {
-    t.verification = {...v, status:'invalidated', invalidatedAt:now(), reason:'交付结果、验收依据或完成状态已变化，需重新验证'};
+    t.verification = {...v, status:'invalidated', invalidatedAt:now(), reason:'The delivery result, acceptance basis, or completion status changed. Verify again.'};
     record(t, 'verification_invalidated', t.history.at(-1)?.actor ?? 'system', t.verification.reason);
     t.history.at(-1)!.verification = {...t.verification};
   }
@@ -249,7 +260,7 @@ function loginRedirect(url: URL) {
 async function login(req: Request) {
   if (!credentialsConfigured()) return json({ error: 'Authentication is not configured correctly' }, 503);
   const input = await body(req);
-  if (!validCredentials(String(input.username ?? ''), String(input.password ?? ''))) return json({ error: '用户名或密码不正确' }, 401);
+  if (!validCredentials(String(input.username ?? ''), String(input.password ?? ''))) return json({ error: 'Incorrect username or password.' }, 401);
   return new Response(null, { status: 204, headers: { 'set-cookie': sessionCookie(sessionToken()), 'cache-control': 'no-store' } });
 }
 function logout() { return new Response(null, { status: 204, headers: { 'set-cookie': sessionCookie('', 0), 'cache-control': 'no-store' } }); }
@@ -273,8 +284,8 @@ function agentGuide(url: URL) {
       browserEvents: '/api/events/ws (same-origin authenticated WebSocket; read-only events)',
     },
     claim: { method: 'POST', path: '/api/tasks/<taskId>/claim', requiredBody: ['agentId', 'sessionId', 'process', 'cwd'], leaseMinutes: LEASE_MS / 60_000 },
-    verification: { path: '/api/tasks/<taskId>/verification', method: 'POST', requiredBody: ['status','reviewer','evidence','expectedBasis'], rule: '独立验证阶段，保留原status；仅done且逐项通过、有交付结果及验证证据才能verified。旧done为独立验证阶段未登记pending，保留历史验收事实；交付/标准变化使验证失效。reviewer为署名，不是认证身份。' },
-    completion: {conditionalClaimComplete:1,criteria:'acceptanceCriteria[{id,criterion,status:pending|passed|failed,evidence}]', rule:'有标准时逐项实际验收通过并填写证据才完成；未验收/未通过标记blocked，交个人分身判断。complete与PATCH/新建done使用同一门槛；改变标准使原证据失效。'},
+    verification: { path: '/api/tasks/<taskId>/verification', method: 'POST', requiredBody: ['status','reviewer','evidence','expectedBasis'], rule: 'Independent verification preserves the original status. A done task requires passed criteria, a delivery result, and evidence to become verified. Earlier done tasks retain their acceptance history and start with verification pending. Changes to delivery or acceptance invalidate verification. The reviewer is a signed name.' },
+    completion: {conditionalClaimComplete:1,criteria:'acceptanceCriteria[{id,criterion,status:pending|passed|failed,evidence}]', rule:'All criteria must pass with evidence. Block the task and ask the personal agent to review untested or failed criteria. The same gate applies to complete, PATCH, and creation with status done. Changing criteria clears their evidence.'},
     lifecycle: [
       'Discover and list ready tasks; GET /api/tasks returns a JSON array.',
       'Read the full task detail immediately before claiming.',
@@ -302,6 +313,16 @@ async function handler(req: Request): Promise<Response> {
     return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' } });
   }
   if(url.pathname==='/api/agent-view' && req.method==='GET'){const page=agentView(tasks.filter(t=>hasTag(t,REQUIRED_TAG)).map(boardTask),url.searchParams,now(),REQUIRED_TAG||null);return json(page.body,page.status);}
+  if (url.pathname === '/api/completion-evidence' && req.method === 'GET') {
+    return json({ requiredTag: REQUIRED_TAG || null, tasks: tasks
+      .filter(task => hasTag(task, REQUIRED_TAG) && !task.test && !hasTag(task, 'test=true'))
+      .flatMap<{id: string; dispatcherTaskId?: string; firstAcceptedAt?: string; uncertainSince?: string | null}>(task => {
+        const dispatcherTaskId = /\[dispatcher-task:([\w-]+)\]/.exec(task.description)?.[1];
+        if (dispatcherTaskId) return [{ id: task.id, dispatcherTaskId }];
+        const evidence = boardAcceptanceEvidence(task);
+        return Object.keys(evidence).length ? [{ id: task.id, ...evidence }] : [];
+      }) });
+  }
   if (url.pathname === '/api/board' && req.method === 'GET') {
     return json({ sourceAt: now(), requiredTag: REQUIRED_TAG || null,
       tasks: tasks.filter(task => hasTag(task, REQUIRED_TAG)).sort(compareTasks).map(boardTask) });
@@ -350,7 +371,7 @@ async function handler(req: Request): Promise<Response> {
     return json(result.map((task) => serializeTask(task, false, tag)));
   }
   if (url.pathname === '/api/tasks/recent' && req.method === 'GET') { const limit = Math.min(Math.max(Number(url.searchParams.get('limit') ?? 3) || 3, 1), 10); const tag = scopedTag(url); const person = scopedPerson(url); return json(tasks.filter((task) => !task.parentTaskId && hasTag(task, tag) && hasPerson(task, person)).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, limit).map(taskSummary)); }
-  if (url.pathname === '/api/tasks' && req.method === 'POST') { const input = await body(req); if(validateKind(input))return json({error:validateKind(input)},400); if(statusError(input))return json({error:statusError(input)},400); if ('verification' in input) return json({error:'请通过独立verification入口记录验证，不可直接写入验证状态'},400); if (!String(input.title ?? '').trim()) return json({ error: 'title is required' }, 400); const tag = scopedTag(url); const parentTaskId = normalizeParentId(input.parentTaskId); const error = parentError(null, parentTaskId, tag); if (error) return json({ error }, 400); const acceptance = parseAcceptance(input.acceptanceCriteria ?? []); if (acceptance.error) return json({error:acceptance.error},400); if(input.status === 'done') { const error=completionError(acceptance.criteria); if(error)return json({error},409); if(acceptance.criteria.length && !String(input.result??'').trim())return json({error:'请填写验收后的实际交付结果'},409); } const task = makeTask({ ...input, acceptanceCriteria:acceptance.criteria, tags: ensureTag(input.tags, tag), parentTaskId }); tasks.unshift(task); touch(task); return json(serializeTask(task, true, tag), 201); }
+  if (url.pathname === '/api/tasks' && req.method === 'POST') { const input = await body(req); const languageError = panelWriteError(input); if (languageError) return json({error:languageError},400); if(validateKind(input))return json({error:validateKind(input)},400); if(statusError(input))return json({error:statusError(input)},400); if ('verification' in input) return json({error:'Use the independent verification endpoint to record verification.'},400); if (!String(input.title ?? '').trim()) return json({ error: 'title is required' }, 400); const tag = scopedTag(url); const parentTaskId = normalizeParentId(input.parentTaskId); const error = parentError(null, parentTaskId, tag); if (error) return json({ error }, 400); const acceptance = parseAcceptance(input.acceptanceCriteria ?? []); if (acceptance.error) return json({error:acceptance.error},400); if(input.status === 'done') { const error=completionError(acceptance.criteria); if(error)return json({error},409); if(acceptance.criteria.length && !String(input.result??'').trim())return json({error:'Enter the actual delivery result after acceptance.'},409); } const task = makeTask({ ...input, acceptanceCriteria:acceptance.criteria, tags: ensureTag(input.tags, tag), parentTaskId }); tasks.unshift(task); touch(task); return json(serializeTask(task, true, tag), 201); }
   if (!url.pathname.startsWith('/api/tasks/')) return json({ name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,recoveryReview:{operation:'review_recovery',requestOperation:'request_recovery',receiptOperation:'recovery_receipt',metadataOnly:true,executionAuthorized:false},stageHandoffs:'/api/stage-handoffs',stageOperations:['register_stage','claim_stage','stage_receipt','reconcile_stage'],classification:{operation:'classify',expectedRevisionRequired:true,metadataOnly:true,consumerHoldRequired:true,effectAdmission:'reserve_classification_effect',sourceRefRequired:true},metrics:'/api/block-metrics',taskAction:'block-policy'}, timezone: TZ });
   const tag = scopedTag(url); const person = scopedPerson(url); const id = pathId(url); const task = find(id); if (!task || !hasTag(task, tag) || !hasPerson(task, person)) return json({ error: 'task not found' }, 404);
   if (req.method === 'GET') return json(serializeTask(task, true, tag));
@@ -389,7 +410,9 @@ async function handler(req: Request): Promise<Response> {
     if(['recovery_receipt','request_recovery','review_recovery','classify','reserve_classification_effect','register_stage','claim_stage','stage_receipt','reconcile_stage'].includes(input.operation))await enqueueSave();
     return json(serializeTask(task,true,tag));
   }
-  if ('verification' in input) return json({error:'请通过独立verification入口记录验证，不可直接写入验证状态'},400);
+  const languageError = panelWriteError(input, req.method === 'PATCH' && !action ? task : undefined);
+  if (languageError) return json({error:languageError},400);
+  if ('verification' in input) return json({error:'Use the independent verification endpoint to record verification.'},400);
   if (action === 'verification' && req.method === 'POST') {
     const error = verificationError(task, input);
     if (error) return json({error},409);
@@ -402,10 +425,10 @@ async function handler(req: Request): Promise<Response> {
   if(action==='complete-if-claim' && (typeof input.result!=='string' || !input.result.trim()))return json({error:'actual_result_required'},409);
   const acceptance = parseAcceptance('acceptanceCriteria' in input ? input.acceptanceCriteria : task.acceptanceCriteria);
   if(acceptance.error)return json({error:acceptance.error},400);
-  if ('acceptanceCriteria' in input && task.acceptanceCriteria.some(old => !acceptance.criteria.some(next => next.id === old.id))) return json({error:'已登记的验收项不可移除；标准变更请保留原项并重新验收'},409);
+  if ('acceptanceCriteria' in input && task.acceptanceCriteria.some(old => !acceptance.criteria.some(next => next.id === old.id))) return json({error:'Keep existing criteria. Revise their text and perform acceptance again when requirements change.'},409);
   // A changed criterion invalidates its old evidence and must pass again.
   for(const next of acceptance.criteria) { const old=task.acceptanceCriteria.find(old=>old.id===next.id); if(old && old.criterion!==next.criterion){next.status='pending';next.evidence='';} }
-  if(action==='complete' || action==='complete-if-claim' || (req.method==='PATCH' && input.status==='done')) { const viaComplete=action==='complete'||action==='complete-if-claim'; const error=completionError(viaComplete?task.acceptanceCriteria:acceptance.criteria,task.acceptanceCriteria); if(error)return json({error,acceptancePending:true},409); if(acceptance.criteria.length && !String((viaComplete?input.result:(input.result??task.result))??'').trim())return json({error:'请填写验收后的实际交付结果'},409); }
+  if(action==='complete' || action==='complete-if-claim' || (req.method==='PATCH' && input.status==='done')) { const viaComplete=action==='complete'||action==='complete-if-claim'; const error=completionError(viaComplete?task.acceptanceCriteria:acceptance.criteria,task.acceptanceCriteria); if(error)return json({error,acceptancePending:true},409); if(acceptance.criteria.length && !String((viaComplete?input.result:(input.result??task.result))??'').trim())return json({error:'Enter the actual delivery result after acceptance.'},409); }
   if (action === 'claim') { if (claimHeld(task,now())) return json({ error: 'task is already claimed', claim: task.claim }, 409); if (['done', 'cancelled'].includes(task.status)) return json({ error: 'task is not claimable' }, 409); const agentId = String(input.agentId ?? '').trim(); if (!agentId) return json({ error: 'agentId is required' }, 400); const sessionId = String(input.sessionId ?? '').trim(); if (!sessionId) return json({ error: 'sessionId is required' }, 400); const process = String(input.process ?? input.processName ?? '').trim(); const cwd = String(input.cwd ?? input.workdir ?? '').trim(); if (!process) return json({ error: 'process is required' }, 400); if (!cwd) return json({ error: 'cwd is required' }, 400); const claimedAt = now(); task.status = 'claimed'; task.claim = { agentId, sessionId, process, cwd, claimedAt, leaseUntil: new Date(Date.now() + LEASE_MS).toISOString() }; task.assignee = { kind: 'agent', id: agentId, name: input.agentName, process, cwd }; syncBlock(task,beforeBlock,claimedAt); record(task, 'claimed', agentId, input.note); task.history.at(-1)!.sessionId = sessionId; touch(task); return json(serializeTask(task, true, tag)); }
   if (action === 'renew') { if (!task.claim || task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can renew' }, 403); task.claim.leaseUntil = new Date(Date.now() + LEASE_MS).toISOString(); record(task, 'renewed', input.agentId, input.note); touch(task); return json(serializeTask(task, true, tag)); }
   if (action === 'progress') { if (!task.claim || task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can report progress' }, 403); const progress = Number(input.progress); if (!Number.isFinite(progress) || progress < 0 || progress > 100) return json({ error: 'progress must be between 0 and 100' }, 400); task.progress = Math.round(progress); if (input.status === 'blocked') { task.status = 'blocked'; task.blockedReason = String(input.note ?? ''); syncBlock(task,beforeBlock,now(),input.blockedKind,input.blockedOn); record(task, 'blocked', input.agentId, task.blockedReason, task.progress); } else { task.status = 'claimed'; syncBlock(task,beforeBlock,now(),input.blockedKind); record(task, 'progress', input.agentId, input.note, task.progress); } touch(task); return json(serializeTask(task, true, tag)); }
@@ -423,7 +446,28 @@ async function handler(req: Request): Promise<Response> {
         Date.parse(c.claimedAt)>at || Date.parse(c.leaseUntil)<=at || Date.parse(c.leaseUntil)<=Date.parse(c.claimedAt))
       return json({error:'expected_claim_changed_or_expired'},409);
   } }
-  if (action === 'complete' || action === 'complete-if-claim') { if (task.claim && task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can complete' }, 403); task.status = 'done'; task.progress = 100; task.completedAt = now(); task.completedBy = String(input.agentId ?? 'human'); task.result = String(input.result ?? ''); record(task, 'completed', task.completedBy, task.result, 100); task.claim = null; syncBlock(task,beforeBlock,now()); touch(task); const serialized=serializeTask(task, true, tag); if(action==='complete-if-claim') { try { await flushPendingSave(); } catch { return json({error:'conditional_complete_persistence_unknown'},503); } return json({...serialized,conditionalComplete:{version:1,taskId:task.id,claimEventId:input.expectedClaim.claimEventId,claimedAt:input.expectedClaim.claimedAt,saveCompleted:true}}); } return json(serialized); }
+  if (action === 'complete' || action === 'complete-if-claim') {
+    if (task.claim && task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can complete' }, 403);
+    const at = now();
+    const wasDone = task.status === 'done';
+    const actor = String(input.agentId ?? 'human');
+    recordBoardAcceptance(task, at);
+    task.status = 'done';
+    task.progress = 100;
+    task.result = String(input.result ?? '');
+    if (!wasDone || !task.completedAt) {
+      task.completedAt = at;
+      task.completedBy = actor;
+    }
+    record(task, wasDone ? 'updated' : 'completed', actor, task.result, 100, at);
+    task.claim = null;
+    syncBlock(task, beforeBlock, at);
+    touch(task);
+    const serialized = serializeTask(task, true, tag);
+    if (action !== 'complete-if-claim') return json(serialized);
+    try { await flushPendingSave(); } catch { return json({error:'conditional_complete_persistence_unknown'},503); }
+    return json({...serialized,conditionalComplete:{version:1,taskId:task.id,claimEventId:input.expectedClaim.claimEventId,claimedAt:input.expectedClaim.claimedAt,saveCompleted:true}});
+  }
   if (action === 'resources' && req.method === 'POST') { const resource = normalizeResources([{ ...input, addedBy: input.addedBy ?? input.actorId ?? 'human' }])[0]; if (!resource) return json({ error: 'resource requires kind, title and url' }, 400); task.resources.push(resource); record(task, 'updated', String(input.actorId ?? resource.addedBy), `added resource: ${resource.title}`); touch(task); return json(serializeTask(task, true, tag), 201); }
   if (action === 'resources' && req.method === 'DELETE') { const resourceId = decodeURIComponent(url.pathname.split('/')[5] ?? ''); const before = task.resources.length; task.resources = task.resources.filter((resource) => resource.id !== resourceId); if (task.resources.length === before) return json({ error: 'resource not found' }, 404); record(task, 'updated', String(input.actorId ?? 'human'), `removed resource: ${resourceId}`); touch(task); return json(serializeTask(task, true, tag)); }
   if (req.method === 'PATCH' && !action) {
@@ -444,7 +488,7 @@ async function handler(req: Request): Promise<Response> {
     task.resources = resources; task.acceptanceCriteria = acceptance.criteria;
     // A done row cannot retain completion after its acceptance is changed to pending/failed.
     if (task.status === 'done' && beforeBasis !== verificationBasis(task) && completionError(task.acceptanceCriteria)) {
-      task.status = 'blocked'; task.blockedReason = '验收标准或结果已变化，需重新验收并完成任务';
+      task.status = 'blocked'; task.blockedReason = 'Acceptance criteria or result changed. Repeat acceptance and complete the task again.';
     }
     syncBlock(task,beforeBlock,now(),input.blockedKind,input.blockedOn);
     if (task.status !== 'claimed') task.claim = null;
@@ -453,7 +497,17 @@ async function handler(req: Request): Promise<Response> {
     if (hadClaim && !task.claim) task.history.at(-1)!.claimEnded = true;
     const change = progressChange(beforeProgressState, progressState(task));
     if (change) Object.assign(task.history.at(-1)!, {change,source:String(input.source ?? '').slice(0,2000)});
-    if (task.status === 'done' && (!wasDone || !task.completedAt)) { task.completedAt = now(); task.completedBy = String(input.actorId ?? 'human'); task.progress = 100; }
+    if (task.status === 'done' && (!wasDone || !task.completedAt)) {
+      const at = now();
+      recordBoardAcceptance(task, at, beforeBlock);
+      task.completedAt = at;
+      task.completedBy = String(input.actorId ?? 'human');
+      task.progress = 100;
+      if (!wasDone) record(task, 'completed', task.completedBy, task.result, 100, at);
+    } else if (wasDone && task.status !== 'done') {
+      // Keep legacy evidence (including known gaps) before reopening can obscure it.
+      task.firstAcceptedAt = firstBoardAcceptance(beforeBlock);
+    }
     touch(task); return json(serializeTask(task, true, tag));
   }
   return json({ error: 'unsupported operation' }, 405);
@@ -495,7 +549,13 @@ Bun.serve({ hostname: HOST, port: PORT, idleTimeout: 0, fetch: async (req, serve
     return json({error:'WebSocket upgrade required'},400);
   }
   if (REQUIRED_TAG && url.pathname === '/' && normalizeTag(url.searchParams.get('tag')) !== REQUIRED_TAG) { url.searchParams.set('tag', REQUIRED_TAG); return Response.redirect(url, 302); }
-  if (url.pathname.startsWith('/api/')) return handler(req);
+  if (url.pathname.startsWith('/api/')) {
+    const response = await handler(req);
+    if (req.headers.get('x-task-board-display') !== 'english'
+        || !response.headers.get('content-type')?.includes('application/json')) return response;
+    const data = await response.json();
+    return Response.json(panelEnglish(data, panelTranslations), { status: response.status, headers: response.headers });
+  }
   const path = url.pathname === '/' ? '/index.html' : url.pathname; const file = Bun.file(join(ROOT, 'public', path)); return (await file.exists()) ? new Response(file) : new Response('Not found', { status: 404 });
 }, websocket:{
   open(socket) { eventSockets.add(socket); socket.send(JSON.stringify({type:'connected'})); },

@@ -71,7 +71,7 @@ test('child-only matches keep the original parent link and status count without 
   const view = board([task('test-parent','inbox'),task('test-child','ready',{parentTaskId:'test-parent'})]);
   view.node('#search').value = 'test-child'; view.render();
   expect(view.node('#board').innerHTML).toContain('data-id="test-parent"');
-  expect(view.node('#board').innerHTML).toContain('关联主任务 · 本身不匹配筛选');
+  expect(view.node('#board').innerHTML).toContain('Related main task · Outside current filters');
   expect(view.node('#board').innerHTML).toContain('<b>1</b>');
   expect(view.node('#ready-tasks').innerHTML).toContain('data-open-task="test-child"');
   expect(view.node('#ready-count').textContent).toBe(1);
@@ -106,13 +106,13 @@ test('source overview uses the same filtered original IDs and snapshot as delive
   expect(html).toContain('data-source-task-id="d" data-source-task-stage="unknown"');
   expect(html).not.toContain('data-source-task-id="outside"');
   expect(html).toContain('href="#" data-preview-resource>&lt;source&gt;');
-  expect(html).toContain('aria-label="已完成 2 / 4，50.0%"');
+  expect(html).toContain('aria-label="Completed 2 / 4, 50.0%"');
   view.node('#search').value = 'b'; view.render({metric:'verified'});
   html = view.node('#progress-overview').innerHTML;
   expect(html).toContain('data-source-total="1"');
   expect(html.match(/data-source-task-id=/g)).toHaveLength(1);
   expect(html).toContain('data-source-task-id="b" data-source-task-stage="partial"');
-  expect(html).toContain('aria-label="已完成 1 / 1，100.0%"');
+  expect(html).toContain('aria-label="Completed 1 / 1, 100.0%"');
 });
 
 test('empty filters have a genuine zero denominator; unavailable source removes all previous source-stage values', () => {
@@ -125,5 +125,5 @@ test('empty filters have a genuine zero denominator; unavailable source removes 
   view.render({available:false,error:'TEST source unavailable'});
   expect(view.node('#progress-overview').innerHTML).not.toContain('data-source-stage=');
   expect(view.node('#progress-overview').innerHTML).not.toContain('data-source-task-id=');
-  expect(view.node('#progress-overview').innerHTML).toContain('不可用');
+  expect(view.node('#progress-overview').innerHTML).toContain('unavailable');
 });

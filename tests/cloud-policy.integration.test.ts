@@ -82,7 +82,7 @@ test('browser login creates and clears an HttpOnly session', async () => {
 
   const loginPage = await fetch(`${base}/login`);
   expect(loginPage.status).toBe(200);
-  expect(await loginPage.text()).toContain('登录游戏待办');
+  expect(await loginPage.text()).toContain('Sign in to the game task board');
 
   const wrong = await fetch(`${base}/api/login`, {
     method: 'POST',

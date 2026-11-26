@@ -30,7 +30,7 @@ test('acceptance schema rejects malformed, duplicate or oversized criteria',()=>
   expect(parseAcceptance([{...pending()[0],status:'probably'}]).error).toBeDefined();
   expect(parseAcceptance([...pending(),...pending()]).error).toBeDefined();
   expect(parseAcceptance(Array(41).fill(pending()[0])).error).toBeDefined();
-  expect(completionError(parseAcceptance(pending()).criteria)).toContain('验收');
+  expect(completionError(parseAcceptance(pending()).criteria)).toContain('acceptance');
   expect(completionError(parseAcceptance(passed()).criteria)).toBeNull();
 });
 test('pending/failed and missing evidence cannot complete; original status/history survive',async()=>{
@@ -68,9 +68,9 @@ test('editing a passed standard invalidates old evidence and blocks same-save do
   expect(saved.data.acceptanceCriteria[0].status).toBe('pending'); expect(saved.data.acceptanceCriteria[0].evidence).toBe('');
 });
 test('official guide and ordinary editor disclose criteria, evidence and blocked handoff',async()=>{
-  const guide=await request('/api/agent-guide'); expect(guide.data.completion.rule).toContain('逐项');
-  const html=await (await fetch(base+'/')).text(); expect(html).toContain('id="acceptance-items"'); expect(html).toContain('未通过先标记受阻');
-  const js=await (await fetch(base+'/app.js')).text(); expect(js).toContain('acceptancePanel(task)'); expect(js).toContain('不能标记完成');
+  const guide=await request('/api/agent-guide'); expect(guide.data.completion.rule).toContain('All criteria must pass with evidence');
+  const html=await (await fetch(base+'/')).text(); expect(html).toContain('id="acceptance-items"'); expect(html).toContain('Block the task');
+  const js=await (await fetch(base+'/app.js')).text(); expect(js).toContain('acceptancePanel(task)'); expect(js).toContain('Unable to complete task');
 });
 test('legacy tasks with no structured standards remain readable without fabricated acceptance',async()=>{
   const task=await create([]); expect(task.acceptanceCriteria).toEqual([]);

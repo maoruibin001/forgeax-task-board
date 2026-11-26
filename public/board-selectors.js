@@ -19,8 +19,8 @@ export function directionNote(task, allTasks) {
   if (task.parentTaskId || task.status !== 'inbox') return '';
   const count = allTasks.filter(child => child.parentTaskId === task.id).length;
   return count
-    ? `方向管理 · 已拆解 ${count} 项子任务，待推进与跟进；容器原状态 inbox。`
-    : '方向管理 · 待明确下一步；当前尚无子任务，容器原状态 inbox。';
+    ? `Direction management · ${count} ${count === 1 ? 'subtask is' : 'subtasks are'} listed for follow-up. The container status is inbox.`
+    : 'Direction management · Define the next step. This container has no subtasks and its status is inbox.';
 }
 
 export function isTestTask(task) {
@@ -69,7 +69,7 @@ export function taskSourceStage(task) {
     .filter(tag => tag.startsWith('stage-'));
   const stages = [...new Set(tags.map(tag => sourceStageTags[tag]).filter(Boolean))];
   return {stage: stages.length === 1 ? stages[0] : 'unknown', tags,
-    reason: stages.length > 1 ? '源码阶段标签冲突' : stages.length ? '' : '未登记明确源码阶段标签'};
+    reason: stages.length > 1 ? 'Conflicting source-stage tags' : stages.length ? '' : 'No explicit source-stage tag recorded'};
 }
 export function sourceStageMetrics(tasks) {
   const counts = {total: tasks.length, merged: 0, partial: 0, pending: 0, unknown: 0};
@@ -88,6 +88,6 @@ export function partialProgress(tasks, allTasks) {
     eligible:leaves.length, unknown:leaves.length-known.length,
     zeros:known.filter(t=>t.progress===0).length, partial:known.filter(t=>t.progress>0 && t.progress<100).length,
     unaccepted100:known.filter(t=>t.progress===100 && t.status!=='done').length,
-    containers:tasks.filter(t=>containers.has(t.id)).length, cancelled:tasks.filter(t=>t.status==='cancelled').length,
+   containers:tasks.filter(t=>containers.has(t.id)).length, cancelled:tasks.filter(t=>t.status==='cancelled').length,
     ids:known.map(t=>t.id)};
 }

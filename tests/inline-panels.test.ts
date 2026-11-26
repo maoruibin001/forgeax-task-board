@@ -20,11 +20,11 @@ function harness() {
 test('open/close retains timeline, filters and board DOM; stale responses cannot reopen closed panel',async()=>{
   const h=harness();h.node('#timeline-view').innerHTML='original rows';
   const pending=h.openDetail('a');expect(h.state.view).toBe('timeline');expect(h.node('#timeline-view').innerHTML).toBe('original rows');
-  expect(h.node('#detail-content').innerHTML).toContain('正在加载');h.goBack();h.requests[0].resolve({id:'a'});await pending;
+  expect(h.node('#detail-content').innerHTML).toContain('Loading task details');h.goBack();h.requests[0].resolve({id:'a'});await pending;
   expect(h.state.currentTask).toBeNull();expect(h.node('#task-detail-view').classList.contains('hidden')).toBe(true);expect(h.state.filter).toBe('urgent');expect(h.state.scopeTag).toBe('owner');
 });
 test('newer task wins out-of-order responses and load failure stays in the panel with retry',async()=>{
   const h=harness();const a=h.openDetail('a'),b=h.openDetail('b');h.requests[1].resolve({id:'b'});await b;h.requests[0].resolve({id:'a'});await a;expect(h.state.currentTask.id).toBe('b');
   const c=h.openDetail('missing');h.requests[2].reject(new Error('404'));await c;
-  expect(h.node('#detail-content').innerHTML).toContain('详情加载失败：404');expect(h.node('#retry-detail').onclick).toBeFunction();expect(h.state.view).toBe('timeline');
+  expect(h.node('#detail-content').innerHTML).toContain('Failed to load details. 404');expect(h.node('#retry-detail').onclick).toBeFunction();expect(h.state.view).toBe('timeline');
 });

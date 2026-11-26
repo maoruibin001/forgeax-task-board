@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en-US">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#101218" />
-  <title>登录 · ForgeaX Game Task Board</title>
+  <title>Sign in · ForgeaX Game Task Board</title>
   <style>
     :root { color-scheme: dark; --bg:#0e1015; --panel:#171a22; --line:#303646; --text:#edf0f7; --muted:#949caf; --accent:#c8f36b; --red:#ff7b7b; }
     * { box-sizing:border-box; }
@@ -33,16 +33,16 @@
     <div class="brand"><div class="mark">F</div><div><strong>ForgeaX</strong><span>Game Task Board</span></div></div>
     <section class="card">
       <div class="eyebrow">TEAM ACCESS</div>
-      <h1>登录游戏待办</h1>
-      <p class="intro">登录后即可查看、创建和在线认领带 <strong>#game</strong> 标签的任务。</p>
+      <h1>Sign in to the game task board</h1>
+      <p class="intro">Sign in to view, create, and claim tasks tagged <strong>#game</strong>.</p>
       <form id="login-form">
-        <label>用户名<input id="username" name="username" autocomplete="username" required autofocus /></label>
-        <label>密码<input id="password" name="password" type="password" autocomplete="current-password" required /></label>
-        <button id="submit" type="submit">登录并进入待办</button>
+        <label>Username<input id="username" name="username" autocomplete="username" required autofocus /></label>
+        <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required /></label>
+        <button id="submit" type="submit">Sign in</button>
       </form>
       <p class="error" id="error" role="alert" aria-live="polite"></p>
     </section>
-    <p class="note">会话保存在仅服务端可读的 Cookie 中，有效期 12 小时。</p>
+    <p class="note">The session uses a server-only cookie valid for 12 hours.</p>
   </main>
   <script>
     const form = document.querySelector('#login-form');
@@ -53,12 +53,12 @@
       return next.startsWith('/') && !next.startsWith('//') ? next : '/?tag=game';
     }
     form.addEventListener('submit', async (event) => {
-      event.preventDefault(); error.textContent = ''; submit.disabled = true; submit.textContent = '正在登录…';
+      event.preventDefault(); error.textContent = ''; submit.disabled = true; submit.textContent = 'Signing in…';
       try {
         const response = await fetch('/api/login', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ username:form.username.value, password:form.password.value }) });
-        if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || '登录失败，请重试'); }
+        if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.error || 'Sign-in failed. Please try again.'); }
         location.replace(destination());
-      } catch (reason) { error.textContent = reason instanceof Error ? reason.message : '登录失败，请重试'; submit.disabled = false; submit.textContent = '登录并进入待办'; }
+      } catch (reason) { error.textContent = reason instanceof Error ? reason.message : 'Sign-in failed. Please try again.'; submit.disabled = false; submit.textContent = 'Sign in'; }
     });
   </script>
 </body>

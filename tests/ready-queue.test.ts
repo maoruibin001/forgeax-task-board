@@ -13,7 +13,7 @@ test('child-only matches enter the ready queue without inheriting parent filters
   expect(queue.globalCount).toBe(2); expect(queue.outsideCount).toBe(1);
   expect(queue.selected[0].description).toBe(child.description);
   expect(tasks).toEqual(before);
-  expect(directionNote(parent, tasks)).toContain('已拆解 1 项子任务');
+  expect(directionNote(parent, tasks)).toContain('1 subtask is listed for follow-up');
   expect(parent.status).toBe('inbox'); expect(parent.claim).toBeNull();
 });
 
@@ -22,7 +22,7 @@ test('inbox, blocked, claimed, done and cancelled children and ready parents do 
   expect(readyChildQueue(tasks, tasks).selected.map(task=>task.id)).toEqual([child.id]);
   expect(readyChildQueue(tasks, []).globalCount).toBe(1);
   expect(readyChildQueue(tasks, []).outsideCount).toBe(1);
-  expect(directionNote({...parent,id:'test-empty-direction'}, tasks)).toContain('尚无子任务');
+  expect(directionNote({...parent,id:'test-empty-direction'}, tasks)).toContain('has no subtasks');
   expect(directionNote(child, tasks)).toBe('');
 });
 
