@@ -1,7 +1,7 @@
 import { loadPanelTranslations, panelEnglish, panelWriteError } from './panel-language';
 import {claimHeld, endClaim, reviewRecovery, requestRecovery, recoveryReceipt} from './blocked-recovery';
 import {agentView} from './agent-view';
-import {syncBlock, validateKind, blockRevision, backfill, reconcileBlock, blockMetrics, handleBlock, recordHandler, registerStage, stageView, claimStage, stageReceipt, reconcileStage, classifyBlock, reserveClassificationEffect} from './block-policy';
+import {syncBlock, validateKind, blockRevision, backfill, reconcileBlock, blockMetrics, handleBlock, recordHandler, registerStage, stageView, claimStage, stageReceipt, reconcileStage, classifyBlock, reserveClassificationEffect, stageProjects, stageTest, stageExcluded} from './block-policy';
 import {progressState, progressChange, latestMeaningfulProgress} from './progress-events';
 import { parseAcceptance, completionError, type AcceptanceCriterion } from './acceptance';
 import { verificationBasis, verificationView, verificationError, type Verification } from './verification';
@@ -85,6 +85,15 @@ function scopedTag(url: URL) { return REQUIRED_TAG || normalizeTag(url.searchPar
 function scopedPerson(url: URL) { return normalizeTag(url.searchParams.get('person')); }
 function hasTag(task: Task, tag: string) { return !tag || normalizeTags(task.tags).some((item) => normalizeTag(item) === tag); }
 function hasPerson(task: Task, person: string) { return !person || normalizePeople(task.people).some((item) => normalizeTag(item) === person); }
+function blockProject(url: URL) {
+  const values = url.searchParams.getAll('projectSlug');
+  if (!values.length) return 'persona';
+  return values.length === 1 ? stageProjects.find(project => project === values[0]) : undefined;
+}
+function blockProjectTasks(project: string, tag: string, person: string) {
+  return tasks.filter(task => task.projectSlug === project && hasTag(task, tag) &&
+    hasPerson(task, person) && !stageExcluded(task));
+}
 function ensureTag(value: unknown, tag: string) {
   const tags = normalizeTags(value);
   const existing = tags.findIndex((item) => normalizeTag(item) === tag);
@@ -163,7 +172,22 @@ function touch(t: Task) {
   }
   t.updatedAt = now(); persist(); broadcast({ type:'task.updated', task:t });
 }
-function expireLeases() { const time = Date.now(); let changed = false; for (const t of tasks) if (['claimed','blocked'].includes(t.status) && t.claim && Date.parse(t.claim.leaseUntil) <= time) { const agentId = t.claim.agentId; endClaim(t,now()); record(t, 'lease_expired', agentId, 'Claim lease expired; responsibility released; unresolved blocker retained'); t.updatedAt = now(); changed = true; broadcast({ type: 'task.lease_expired', taskId: t.id }); } if (changed) persist(); }
+function expireLeases() {
+  const time = Date.now();
+  let changed = false;
+  for (const task of tasks) {
+    const claim = task.claim;
+    if (!['claimed','blocked'].includes(task.status) || !claim || !(Date.parse(claim.leaseUntil) <= time)) continue;
+    const at = now();
+    endClaim(task, at);
+    record(task, 'lease_expired', claim.agentId, 'Claim lease expired; responsibility released; unresolved blocker retained', undefined, at);
+    task.history.at(-1)!.sessionId = claim.sessionId;
+    task.updatedAt = at;
+    changed = true;
+    broadcast({ type: 'task.lease_expired', taskId: task.id });
+  }
+  if (changed) persist();
+}
 function find(id: string) { return tasks.find((t) => t.id === id); }
 function taskSummary(t: Task) { return { latestMeaningfulProgress:latestMeaningfulProgress(t), test: t.test === true, verification: verificationView(t), latestReport: taskReport(t), id: t.id, title: t.title, status: t.status, priority: t.priority, progress: t.progress, deadline: t.deadline, tags: t.tags, people: t.people, projectSlug: t.projectSlug, parentTaskId: t.parentTaskId, updatedAt: t.updatedAt, assignee: t.assignee, claim: t.claim }; }
 function taskReport(t: Task) {
@@ -264,10 +288,11 @@ async function login(req: Request) {
   return new Response(null, { status: 204, headers: { 'set-cookie': sessionCookie(sessionToken()), 'cache-control': 'no-store' } });
 }
 function logout() { return new Response(null, { status: 204, headers: { 'set-cookie': sessionCookie('', 0), 'cache-control': 'no-store' } }); }
+const stageOperations = ['register_stage','claim_stage','stage_receipt','reconcile_stage'];
 function agentGuide(url: URL) {
   const origin = url.origin;
   return {
-    name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,recoveryReview:{operation:'review_recovery',requestOperation:'request_recovery',receiptOperation:'recovery_receipt',metadataOnly:true,executionAuthorized:false},stageHandoffs:'/api/stage-handoffs',stageOperations:['register_stage','claim_stage','stage_receipt','reconcile_stage'],classification:{operation:'classify',expectedRevisionRequired:true,metadataOnly:true,consumerHoldRequired:true,effectAdmission:'reserve_classification_effect',sourceRefRequired:true},metrics:'/api/block-metrics',taskAction:'block-policy'}, apiVersion: 1,
+    name: 'ForgeaX Task Board', blockPolicy:{schemaVersion:1,recoveryReview:{operation:'review_recovery',requestOperation:'request_recovery',receiptOperation:'recovery_receipt',metadataOnly:true,executionAuthorized:false},stageHandoffs:'/api/stage-handoffs',stageOperations,projectScope:{parameter:'projectSlug',default:'persona',supported:stageProjects,explicitStageWrite:['dispatcher'],dispatcherOperationKeyRequired:true},classification:{operation:'classify',expectedRevisionRequired:true,metadataOnly:true,consumerHoldRequired:true,effectAdmission:'reserve_classification_effect',sourceRefRequired:true},metrics:'/api/block-metrics',taskAction:'block-policy'}, apiVersion: 1,
     scope: { requiredTag: REQUIRED_TAG || null, personFilter: 'case-insensitive exact match via ?person=<name>' },
     authentication: { api: credentialsConfigured() ? 'HTTP Basic' : 'none', browser: credentialsConfigured() ? 'form login + HttpOnly session cookie' : 'none', credentials: 'obtain out of band from the board owner' },
     discovery: `${origin}/.well-known/forgeax-task-board`, documentation: `${origin}/agent-guide.md`, machineGuide: `${origin}/api/agent-guide`,
@@ -344,13 +369,20 @@ async function handler(req: Request): Promise<Response> {
     return json([...counts.values()].sort((a, b) => b.count - a.count || a.person.localeCompare(b.person)));
   }
   if(url.pathname==='/api/stage-handoffs' && req.method==='GET'){
-    const tag=scopedTag(url),person=scopedPerson(url);
-    return json({schemaVersion:1,sourceAt:now(),items:tasks.filter(t=>hasTag(t,tag)&&hasPerson(t,person)&&t.projectSlug==='persona'&&(t.test===true)===(url.searchParams.get('test')==='1')).map(t=>stageView(t,tasks,now())).filter(Boolean)});
+    const project = blockProject(url);
+    if (!project) return json({error:'invalid_block_policy_project'},400);
+    const test = url.searchParams.get('test') === '1';
+    const selected = blockProjectTasks(project,scopedTag(url),scopedPerson(url))
+      .filter(task => stageTest(task) === test);
+    const at = now();
+    return json({schemaVersion:1,projectSlug:project,sourceAt:at,
+      items:selected.map(task=>stageView(task,selected,at)).filter(Boolean)});
   }
   if(url.pathname==='/api/block-metrics' && req.method==='GET'){
-    const tag=scopedTag(url),person=scopedPerson(url);
-    const selected=tasks.filter(t=>t.projectSlug==='persona' && hasTag(t,tag) && hasPerson(t,person) && t.test!==true && !hasTag(t,'test=true') && !t.tags.some(x=>x.startsWith('archived-')||x==='expired-by-owner'));
-    return json(blockMetrics(selected,now()));
+    const project = blockProject(url);
+    if (!project) return json({error:'invalid_block_policy_project'},400);
+    const selected = blockProjectTasks(project,scopedTag(url),scopedPerson(url)).filter(task=>!stageTest(task));
+    return json({...blockMetrics(selected,now()),projectSlug:project});
   }
   if (url.pathname === '/api/tasks' && req.method === 'GET') {
     const status = url.searchParams.get('status'); const priority = url.searchParams.get('priority'); const search = (url.searchParams.get('search') ?? '').toLowerCase(); const project = url.searchParams.get('projectSlug'); const topLevelOnly = url.searchParams.get('topLevel') === 'true'; const tag = scopedTag(url); const person = scopedPerson(url);
@@ -380,6 +412,13 @@ async function handler(req: Request): Promise<Response> {
   if(validateKind(input))return json({error:validateKind(input)},400);
   const beforeBlock=structuredClone(task);
   if(action==='block-policy' && req.method==='POST'){
+    let stageTasks: Task[] = [];
+    if (stageOperations.includes(input.operation)) {
+      const project = blockProject(url);
+      if (!project) return json({error:'invalid_block_policy_project'},400);
+      stageTasks = blockProjectTasks(project,tag,person);
+      if (!stageTasks.includes(task)) return json({error:'stage_source_outside_project_scope'},409);
+    }
     if(input.expectedRevision!==blockRevision(task))return json({error:'block_source_changed'},409);
     if(typeof input.actorId!=='string'||!input.actorId.trim())return json({error:'actorId required'},400);
     const at=now();let changed=false;
@@ -398,10 +437,11 @@ async function handler(req: Request): Promise<Response> {
     else if(input.operation==='request_recovery'){const before=JSON.stringify(task.blockPolicy?.recoveryRequest);const error=requestRecovery(task,input,at,tasks);if(error)return json({error},409);changed=JSON.stringify(task.blockPolicy?.recoveryRequest)!==before;}
     else if(input.operation==='recovery_receipt'){const before=JSON.stringify(task.blockPolicy?.recoveryRequest);const error=recoveryReceipt(task,input,at);if(error)return json({error},409);changed=JSON.stringify(task.blockPolicy?.recoveryRequest)!==before;}
     else if(input.operation==='review_recovery')changed=reviewRecovery(task,tasks,at);
-    else if(input.operation==='reconcile_stage')changed=reconcileStage(task,tasks,at);
+    else if(input.operation==='reconcile_stage')changed=reconcileStage(task,stageTasks,at);
     else if(['register_stage','claim_stage','stage_receipt'].includes(input.operation)){
-      const fn=input.operation==='register_stage'?()=>registerStage(task,input,at):input.operation==='claim_stage'?()=>claimStage(task,tasks,input,at):()=>stageReceipt(task,input,at);
-      const error=fn();if(error)return json({error},409);changed=true;
+      const fn=input.operation==='register_stage'?()=>registerStage(task,input,at,stageTasks):input.operation==='claim_stage'?()=>claimStage(task,stageTasks,input,at):()=>stageReceipt(task,input,at,stageTasks);
+      const error=fn();if(error)return json({error},409);
+      changed=JSON.stringify(task.blockPolicy?.handoff)!==JSON.stringify(beforeBlock.blockPolicy?.handoff);
     }
     else if(input.operation==='record_handler'){const error=recordHandler(task,input.handler,at);if(error)return json({error},409);changed=true;}
     else return json({error:'unsupported block operation'},400);
@@ -431,8 +471,8 @@ async function handler(req: Request): Promise<Response> {
   if(action==='complete' || action==='complete-if-claim' || (req.method==='PATCH' && input.status==='done')) { const viaComplete=action==='complete'||action==='complete-if-claim'; const error=completionError(viaComplete?task.acceptanceCriteria:acceptance.criteria,task.acceptanceCriteria); if(error)return json({error,acceptancePending:true},409); if(acceptance.criteria.length && !String((viaComplete?input.result:(input.result??task.result))??'').trim())return json({error:'Enter the actual delivery result after acceptance.'},409); }
   if (action === 'claim') { if (claimHeld(task,now())) return json({ error: 'task is already claimed', claim: task.claim }, 409); if (['done', 'cancelled'].includes(task.status)) return json({ error: 'task is not claimable' }, 409); const agentId = String(input.agentId ?? '').trim(); if (!agentId) return json({ error: 'agentId is required' }, 400); const sessionId = String(input.sessionId ?? '').trim(); if (!sessionId) return json({ error: 'sessionId is required' }, 400); const process = String(input.process ?? input.processName ?? '').trim(); const cwd = String(input.cwd ?? input.workdir ?? '').trim(); if (!process) return json({ error: 'process is required' }, 400); if (!cwd) return json({ error: 'cwd is required' }, 400); const claimedAt = now(); task.status = 'claimed'; task.claim = { agentId, sessionId, process, cwd, claimedAt, leaseUntil: new Date(Date.now() + LEASE_MS).toISOString() }; task.assignee = { kind: 'agent', id: agentId, name: input.agentName, process, cwd }; syncBlock(task,beforeBlock,claimedAt); record(task, 'claimed', agentId, input.note); task.history.at(-1)!.sessionId = sessionId; touch(task); return json(serializeTask(task, true, tag)); }
   if (action === 'renew') { if (!task.claim || task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can renew' }, 403); task.claim.leaseUntil = new Date(Date.now() + LEASE_MS).toISOString(); record(task, 'renewed', input.agentId, input.note); touch(task); return json(serializeTask(task, true, tag)); }
-  if (action === 'progress') { if (!task.claim || task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can report progress' }, 403); const progress = Number(input.progress); if (!Number.isFinite(progress) || progress < 0 || progress > 100) return json({ error: 'progress must be between 0 and 100' }, 400); task.progress = Math.round(progress); if (input.status === 'blocked') { task.status = 'blocked'; task.blockedReason = String(input.note ?? ''); syncBlock(task,beforeBlock,now(),input.blockedKind,input.blockedOn); record(task, 'blocked', input.agentId, task.blockedReason, task.progress); } else { task.status = 'claimed'; syncBlock(task,beforeBlock,now(),input.blockedKind); record(task, 'progress', input.agentId, input.note, task.progress); } touch(task); return json(serializeTask(task, true, tag)); }
-  if (action === 'release') { if (task.claim && task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can release' }, 403); endClaim(task,now()); record(task, 'released', input.agentId ?? 'human', input.note, task.progress); task.claim = null; task.assignee = null; touch(task); return json(serializeTask(task, true, tag)); }
+  if (action === 'progress') { if (!task.claim || task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can report progress' }, 403); const progress = Number(input.progress); if (!Number.isFinite(progress) || progress < 0 || progress > 100) return json({ error: 'progress must be between 0 and 100' }, 400); task.progress = Math.round(progress); if (input.status === 'blocked') { task.status = 'blocked'; task.blockedReason = String(input.note ?? ''); syncBlock(task,beforeBlock,now(),input.blockedKind,input.blockedOn); record(task, 'blocked', input.agentId, task.blockedReason, task.progress); task.history.at(-1)!.sessionId = task.claim.sessionId; } else { task.status = 'claimed'; syncBlock(task,beforeBlock,now(),input.blockedKind); record(task, 'progress', input.agentId, input.note, task.progress); } touch(task); return json(serializeTask(task, true, tag)); }
+  if (action === 'release') { if (task.claim && task.claim.agentId !== input.agentId) return json({ error: 'only the current agent can release' }, 403); const sessionId = task.claim?.sessionId; endClaim(task,now()); record(task, 'released', input.agentId ?? 'human', input.note, task.progress); task.history.at(-1)!.sessionId = sessionId; task.claim = null; task.assignee = null; touch(task); return json(serializeTask(task, true, tag)); }
   if (action === 'complete-if-claim') { {
     const e=input.expectedClaim; const c=task.claim; const at=Date.now();
     const keys=['agentId','sessionId','process','cwd','claimedAt'] as const;
@@ -460,6 +500,7 @@ async function handler(req: Request): Promise<Response> {
       task.completedBy = actor;
     }
     record(task, wasDone ? 'updated' : 'completed', actor, task.result, 100, at);
+    task.history.at(-1)!.sessionId = task.claim?.sessionId;
     task.claim = null;
     syncBlock(task, beforeBlock, at);
     touch(task);

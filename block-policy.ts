@@ -14,7 +14,7 @@ export const policies = {
 export type BlockKind = keyof typeof policies;
 export const isKind=(x:unknown):x is BlockKind=>typeof x==='string' && Object.hasOwn(policies,x);
 const hash=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-export function blockRevision(t:any) { return hash([t.id,t.status,t.updatedAt,t.blockedReason,t.blockedKind,t.blockPolicy,t.claim,t.classificationEffectAdmission]); }
+export function blockRevision(t:any) { return hash([t.id,t.status,t.updatedAt,t.blockedReason,t.blockedKind,t.blockPolicy,t.claim,t.classificationEffectAdmission,t.history?.at(-1)?.id]); }
 // Only the structured status is a block. A stale blockedReason on a claimed/ready row is history, not stock.
 export function activeBlock(t:any) {return t?.status==='blocked';}
 const UUID_RE=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -204,20 +204,58 @@ export function recordHandler(task:any, input:any, at:string):string|null {
 
 /** D22-02 phase handoff in the ORIGINAL policy record, never an execution grant. */
 const stageHash=(x:any)=>hash(x);
+export const stageProjects = ['persona', 'dispatcher'] as const;
+const stageTag = (t:any, tag:string) => (t.tags ?? []).some((value:string) => value.trim().toLowerCase() === tag);
+export const stageTest = (t:any) => t.test === true || stageTag(t, 'test=true');
+export const stageExcluded = (t:any) => stageTag(t, 'expired-by-owner') ||
+ (t.tags ?? []).some((tag:string) => tag.trim().toLowerCase().startsWith('archived-'));
 const hardStage=(t:any)=>['owner_decision','gate_conflict','explicit_pause','next_iteration'].includes(t.blockedKind)
- || (t.tags||[]).some((x:string)=>x==='iter-next'||x==='expired-by-owner'||x.startsWith('archived-'));
-export function registerStage(task:any,input:any,at:string):string|null {
+ || t.blockPolicy?.classificationHold?.active===true || stageTag(t, 'iter-next') || stageTag(t, 'paused') || stageExcluded(t);
+function stageTarget(task:any, all:any[], targetTaskId:string) {
+ return all.find(row => row.id === targetTaskId && row.projectSlug === task.projectSlug &&
+   stageTest(row) === stageTest(task) && !stageExcluded(row));
+}
+function stageDependenciesSatisfied(task:any, all:any[]) {
+ const dependencies = task.dependencies;
+ if (dependencies != null && (!Array.isArray(dependencies) || !dependencies.every(d => d?.satisfied === true))) return false;
+ const ids = task.blockPolicy?.dependsOn;
+ if (ids != null && (!Array.isArray(ids) || !ids.every(id =>
+   stageTarget(task, all, id)?.status === 'done'))) return false;
+ return task.status !== 'blocked' || task.blockedKind !== 'dependency' || Boolean(ids?.length);
+}
+function dispatcherTerminal(task:any, spec:any) {
+ // The event and claim episode are observed on the source record. A later
+ // claimant with the same agentId cannot supply the terminal or replace it.
+ const history = task.history ?? [];
+ const claimIndex = history.findLastIndex((event:any) => event.type === 'claimed');
+ if (claimIndex < 0 || history[claimIndex].id !== spec.claimEventId) return null;
+ return history.slice(claimIndex + 1).findLast((event:any) =>
+   ['blocked','released','completed','lease_expired'].includes(event.type) &&
+   event.actor === spec.author.agentId && event.sessionId === spec.author.sessionId &&
+   Date.parse(event.at) >= Date.parse(spec.registeredAt)) ?? null;
+}
+export function registerStage(task:any,input:any,at:string,all:any[]):string|null {
  const s=input.stage,c=task.claim,e=input.expectedClaim;
- if(task.status!=='claimed'||!c||!e||!['agentId','sessionId','process','cwd'].every(k=>c[k]===e[k])
-   ||input.actorId!==c.agentId||Date.parse(c.leaseUntil)<=Date.parse(at))return 'fresh_author_claim_required';
+ const dispatcher = task.projectSlug === 'dispatcher';
+ if(task.status!=='claimed'||!c||!e||!['agentId','sessionId','process','cwd'].every(k=>typeof c[k]==='string'&&c[k]&&c[k]===e[k])
+   ||input.actorId!==c.agentId||!(Date.parse(c.leaseUntil)>Date.parse(at)))return 'fresh_author_claim_required';
+ const authorClaim = task.history?.findLast((event:any) => event.type === 'claimed');
+ if(dispatcher && (typeof c.claimedAt!=='string'||!Number.isFinite(Date.parse(c.claimedAt))||
+   Date.parse(c.claimedAt)>Date.parse(at)||c.claimedAt!==e.claimedAt||
+   !authorClaim?.id||authorClaim.actor!==c.agentId||authorClaim.sessionId!==c.sessionId))
+   return 'fresh_author_claim_required';
  if(!s||!UUID_RE.test(s.targetTaskId)||!['workbench','product','execution'].includes(s.responsible)
    ||!['source_adoption','normal_acceptance','implementation'].includes(s.nextStage)
    ||typeof s.candidateSha256!=='string'||!/^[a-f0-9]{64}$/.test(s.candidateSha256)
    ||!Array.isArray(s.resourceIds)||!s.resourceIds.length||s.resourceIds.length>10
    ||s.resourceIds.some((id:string)=>!task.resources?.some((r:any)=>r.id===id)))return 'structured_candidate_and_existing_evidence_required';
+ if(!stageProjects.includes(task.projectSlug)||stageExcluded(task)||!stageTarget(task,all,s.targetTaskId))
+   return 'stage_target_unavailable';
+ if(dispatcher && (hardStage(task) || !stageTag(task, 'iter-current'))) return 'stage_source_gate';
  const spec={targetTaskId:s.targetTaskId,responsible:s.responsible,nextStage:s.nextStage,
    candidateSha256:s.candidateSha256,resourceIds:[...s.resourceIds].sort(),
-   author:{...e},registeredAt:at,sourceTaskId:task.id};
+   author:{...c},registeredAt:at,sourceTaskId:task.id,projectSlug:task.projectSlug,
+   ...(dispatcher ? {claimEventId:authorClaim.id} : {})};
  const existing=task.blockPolicy?.handoff;
  if(existing&&!['first_action_confirmed','cancelled'].includes(existing.state))return 'stage_already_registered_reconcile_original';
  const id=stageHash([task.id,task.history?.at(-1)?.id,spec]);
@@ -227,38 +265,61 @@ export function registerStage(task:any,input:any,at:string):string|null {
 }
 export function stageView(task:any,all:any[],at:string) {
  const h=task.blockPolicy?.handoff;if(!h)return null;
- const target=all.find(t=>t.id===h.spec.targetTaskId);
- const terminals=(task.history||[]).filter((e:any)=>['blocked','released','completed'].includes(e.type)
-   &&e.actor===h.spec.author.agentId&&Date.parse(e.at)>=Date.parse(h.spec.registeredAt));
- const cause=terminals.at(-1);
+ const projectSlug = h.spec.projectSlug ?? 'persona';
+ if (h.spec.sourceTaskId !== task.id || projectSlug !== task.projectSlug || stageExcluded(task)) return null;
+ const dispatcher = projectSlug === 'dispatcher';
+ const target=stageTarget(task,all,h.spec.targetTaskId);
+ const cause=dispatcher ? dispatcherTerminal(task,h.spec) : (task.history??[]).findLast((e:any)=>
+   ['blocked','released','completed'].includes(e.type)&&e.actor===h.spec.author.agentId&&
+   Date.parse(e.at)>=Date.parse(h.spec.registeredAt));
  const frozenCause=h.consumer?.cause;
+ const currentCause=cause?{taskId:task.id,eventId:cause.id,version:stageHash(cause),kind:cause.type}:null;
+ const currentGate=!target?'target_unavailable':!cause?'waiting_source_terminal':
+   hardStage(task)||dispatcher&&(!stageTag(task, 'iter-current')||!['blocked','done','ready'].includes(task.status))?'blocked_source_gate':
+   hardStage(target)?'blocked_target_gate':
+   target.id===task.id?'awaiting_original_session':
+   target.status==='ready'&&!target.claim&&!target.blockedReason&&stageTag(target, 'iter-current')&&
+    stageDependenciesSatisfied(target,all)&&(!dispatcher||(!task.claim&&stageDependenciesSatisfied(task,all)&&
+      (!frozenCause||frozenCause.version===currentCause?.version)&&
+      h.spec.resourceIds.every((id:string)=>task.resources?.some((resource:any)=>resource.id===id))))?'eligible':'waiting_prerequisites';
  let status=h.state;
  let prerequisiteState:string|undefined;
  if(!['handling','dispatch_unknown','awaiting_first_action','first_action_confirmed','cancelled','blocked'].includes(status)) {
-  status=!cause?'waiting_source_terminal':hardStage(task)?'blocked_source_gate':
-   !target||target.projectSlug!=='persona'||(target.test===true)!==(task.test===true)?'target_unavailable':hardStage(target)?'blocked_target_gate':
-   target.id===task.id?'awaiting_original_session':
-   target.status==='ready'&&!target.claim&&!target.blockedReason&&target.tags?.includes('iter-current')
-    &&(!target.dependencies||Array.isArray(target.dependencies)&&target.dependencies.every((d:any)=>d?.satisfied===true))?'eligible':'waiting_prerequisites';
+  status=currentGate;
  }
  if(['capacity_wait','admission_wait'].includes(h.state)){prerequisiteState=status;status=h.state;}
  return {taskId:task.id,blockRevision:blockRevision(task),handoffId:h.id,state:status,prerequisiteState,
-   nextStage:h.spec.nextStage,responsible:h.spec.responsible,targetTaskId:h.spec.targetTaskId,
-   test:task.test===true,candidateSha256:h.spec.candidateSha256,
-   cause:frozenCause??(cause?{taskId:task.id,eventId:cause.id,version:stageHash(cause),kind:cause.type}:null),
-   handlingAt:h.consumer?.at?Date.parse(h.consumer.at)/1000:null,receipt:h.receipt,exception:h.exception,executionAuthorized:false};
+   nextStage:h.spec.nextStage,responsible:h.spec.responsible,targetTaskId:target?.id??null,
+   projectSlug,test:stageTest(task),candidateSha256:h.spec.candidateSha256,
+   ...(dispatcher ? {currentGate} : {}),
+   cause:frozenCause??currentCause,
+   handlingAt:h.consumer?.at?Date.parse(h.consumer.at)/1000:null,
+   dispatcherOperationKey:h.consumer?.dispatcherOperationKey??null,
+   receipt:target?h.receipt:null,exception:h.exception,executionAuthorized:false};
 }
 export function claimStage(task:any,all:any[],input:any,at:string):string|null {
  const v=stageView(task,all,at),h=task.blockPolicy?.handoff;
  if(!v||v.handoffId!==input.handoffId||!(v.state==='eligible'||['capacity_wait','admission_wait'].includes(v.state)&&v.prerequisiteState==='eligible'))return 'stage_not_eligible';
  if(input.consumerId!=='canonical-runtime')return 'unsupported_consumer';
- h.state='handling';h.consumer={id:input.consumerId,at,cause:v.cause};return null;
+ const dispatcher = v.projectSlug === 'dispatcher';
+ if(dispatcher && (typeof input.dispatcherOperationKey!=='string'||!/^[\w:-]{1,200}$/.test(input.dispatcherOperationKey)))
+   return 'dispatcher_operation_key_required';
+ h.state='handling';h.consumer={id:input.consumerId,at,cause:v.cause,
+   ...(dispatcher?{dispatcherOperationKey:input.dispatcherOperationKey}:{})};return null;
 }
-export function stageReceipt(task:any,input:any,at:string):string|null {
+export function stageReceipt(task:any,input:any,at:string,all:any[]):string|null {
  const h=task.blockPolicy?.handoff,r=input.receipt;
+ const view = stageView(task,all,at);
+ if(!view?.targetTaskId)return 'stage_target_unavailable';
  if(!h||h.id!==input.handoffId||h.consumer?.id!==input.consumerId)return 'same_consumer_and_handoff_required';
  if(!r||!['admission_wait','capacity_wait','dispatch_unknown','awaiting_first_action','first_action_confirmed','blocked'].includes(r.state))return 'invalid_receipt';
- if(h.state==='first_action_confirmed')return 'already_consumed';
+ const dispatcher = view.projectSlug==='dispatcher';
+ if(!dispatcher&&h.state==='first_action_confirmed')return 'already_consumed';
+ if(dispatcher){
+  const expectedKey=h.consumer?.dispatcherOperationKey;
+  if(!expectedKey||input.dispatcherOperationKey!==expectedKey||
+    (!['capacity_wait','admission_wait'].includes(r.state)&&r.operationKey!==expectedKey))return 'dispatcher_operation_key_mismatch';
+ }
  if(['capacity_wait','admission_wait'].includes(r.state)){
   const p=r.state==='admission_wait'?r.admissionWait:r.capacityWait,old=h.receipt||{};
   if(!p||p.source!=='original_refill_locked_admission'||p.noEffect!==true||p.reservationAttempted!==false
@@ -278,10 +339,15 @@ export function stageReceipt(task:any,input:any,at:string):string|null {
    ||!['agentId','sessionId','process','cwd'].every(k=>typeof r.claim[k]==='string'&&r.claim[k])))return 'correlated_claim_and_first_action_required';
  const claim=r.claim?Object.fromEntries(['agentId','sessionId','process','cwd'].map(k=>[k,String(r.claim[k]??'').slice(0,800)])):null;
  const first=r.firstAction?{turnId:String(r.firstAction.turnId??'').slice(0,200),eventId:String(r.firstAction.eventId??'').slice(0,200),at:r.firstAction.at}:null;
- h.state=r.state;h.receipt={state:r.state,operationKey:typeof r.operationKey==='string'?r.operationKey.slice(0,200):null,claim,
+ const receipt={state:r.state,operationKey:typeof r.operationKey==='string'?r.operationKey.slice(0,200):null,claim,
    firstAction:first,capacityWait:r.state==='capacity_wait'?structuredClone(r.capacityWait):null,admissionWait:r.state==='admission_wait'?structuredClone(r.admissionWait):null,observerRef:typeof r.observerRef==='string'?r.observerRef.slice(0,300):null,at,executionAuthorized:false,attestation:'producer_recorded_not_board_authenticated'};
- h.exception=r.state==='blocked'||r.state==='dispatch_unknown'?{responsible:h.spec.responsible,
+ const exception=r.state==='blocked'||r.state==='dispatch_unknown'?{responsible:h.spec.responsible,
    reason:typeof r.reason==='string'?r.reason.slice(0,200):'consumer_unknown',at,escalateVia:'existing_task_block_policy'}:null;
+ if(dispatcher&&(h.state===r.state)&&
+   JSON.stringify(h.receipt)===JSON.stringify({...receipt,at:h.receipt?.at})&&
+   JSON.stringify(h.exception)===JSON.stringify(exception&&{...exception,at:h.exception?.at}))return null;
+ if(h.state==='first_action_confirmed')return 'already_consumed';
+ h.state=r.state;h.receipt=receipt;h.exception=exception;
  return null;
 }
 

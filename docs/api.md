@@ -24,6 +24,9 @@ AI 应先读取无需认证的 `GET /.well-known/forgeax-task-board`，再按其
 | GET | `/api/tags` | 获取标签及任务数；可用 `projectSlug`、`topLevel=true` 过滤统计范围 |
 | GET | `/api/people` | 获取协作人员及任务数；可用 `tag`、`projectSlug`、`topLevel=true` 过滤统计范围 |
 | GET | `/api/agent-guide` | 获取机器可读的 AI 接入协议、查询方式和 claim 生命周期 |
+| GET | `/api/stage-handoffs?projectSlug=dispatcher` | 查询授权项目内的阶段交接 |
+| GET | `/api/block-metrics?projectSlug=dispatcher` | 查询授权项目内的阻塞指标 |
+| POST | `/api/tasks/:id/block-policy?projectSlug=dispatcher` | 按原单版本登记、认领或核对阶段交接 |
 | GET | `/api/events` | SSE 实时事件流 |
 | GET (Upgrade) | `/api/events/ws` | 同源 WebSocket 实时事件流，与 SSE 相同事件；网页默认使用，不占 HTTP/1 请求槽 |
 
@@ -193,6 +196,51 @@ summary without downloading full descriptions/history. See AGENTS.md and
 unknowns and lifecycle retry rules. Machine discovery: agent-guide.taskQueries.agentView.
 Historical time-window changes/deletion audit belongs to companion c83; until
 advertised in the normal guide it remains unavailable, not an HTTP200 fallback.
+
+## Project-scoped stage handoffs
+
+Discover the contract at `/api/agent-guide` under `blockPolicy.projectScope`.
+`GET /api/stage-handoffs` and `GET /api/block-metrics` accept one exact
+`projectSlug` of `persona` or `dispatcher`. Omission selects `persona`.
+An unsupported, empty, or repeated project parameter returns 400. Both
+endpoints return the selected `projectSlug` and apply the board's existing
+authentication, required tag, and optional tag and person filters. Archived
+and owner-expired rows are excluded. Metrics cover production records.
+Stage reads select production by default. `test=1` selects test rows marked
+by `test:true` or `test=true`.
+
+Dispatcher stage writes use the original source ID at
+`POST /api/tasks/:id/block-policy?projectSlug=dispatcher` with its current
+`expectedRevision` and the actual `actorId`. `register_stage` takes
+`expectedClaim` from the source detail and `stage` containing
+`targetTaskId`, `responsible`, `nextStage`, `candidateSha256`, and
+`resourceIds`. The current author lease and claim episode must match. The
+source and target must be visible in the same project and test partition.
+Registration preserves the source's task status and is available while its
+author holds the claim. Operators and integrations can use the author route
+to register a candidate before releasing the source.
+
+The dispatcher `currentGate` reflects live prerequisites even after a claim
+or receipt. Eligibility requires a terminal event from the registered source
+lease, a released or expired source lease, current-iteration source and
+target, available source evidence, clear gates and dependencies, and a ready
+target without a claim or blocker. A same-card handoff remains
+`awaiting_original_session`. `claim_stage` verifies these conditions
+again under the source revision and requires the current `handoffId`,
+`consumerId:"canonical-runtime"`, and a stable `dispatcherOperationKey`.
+The response durably records the key and source cause. A consumer checks the
+current gate again before invoking the ordinary dispatcher admission path.
+
+`stage_receipt` uses the same handoff, consumer, and dispatcher operation
+key. For outcomes with possible effects, the inner `receipt.operationKey`
+also matches the key. Capacity/admission waits retain their existing
+no-effect proof contract. An identical dispatcher receipt with a fresh
+revision is idempotent. A conflicting source revision returns 409. If a
+response is unknown, reread the original stage and reconcile the durable key
+and outcome before any action. `reconcile_stage` updates the stage
+observation under the same source revision and project. These records carry
+`executionAuthorized:false`. Execution, owner approval, and product
+acceptance use their existing workflows.
 
 ## Blocked recovery observations (c982 candidate)
 

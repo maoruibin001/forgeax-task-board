@@ -170,6 +170,25 @@ Agent read projection adds bounded access; it does not install another task stor
 | Daily task reminder / realtime updates | events (SSE), events/ws | notification only; no replay guarantee before c83 integration |
 | Normal server identity/session/scope | api/session; discovery; agent-guide | runtime worker outcome outside Board is not fabricated from a PID or claim |
 
+## Project-scoped block policy
+
+Check `blockPolicy.projectScope` in the machine guide. Add
+`?projectSlug=dispatcher` to `GET /api/stage-handoffs` and
+`GET /api/block-metrics` for dispatcher original cards. With the project
+omitted the routes select persona. Board authentication and tag/person scope
+apply to the source and handoff target. Production queries exclude test,
+archived, and owner-expired records. `test=1` on the stage query selects
+the test partition.
+
+Use `POST /api/tasks/:id/block-policy?projectSlug=dispatcher` on the source
+card and supply the current `expectedRevision` and actual `actorId`.
+The current author registers a stage under its exact lease with the target,
+candidate digest, and source evidence. The current dispatcher gate is
+reported as `currentGate`. The canonical runtime claims only eligible stages
+and supplies a stable `dispatcherOperationKey` for claim and receipt. Reread
+any unknown claim or receipt and reconcile its key before taking action.
+Stage status and receipts are source records with `executionAuthorized:false`.
+
 ## Bounded list contract
 
 GET /api/agent-view accepts limit 1..100, cursor integer, snapshot, fields, tag,

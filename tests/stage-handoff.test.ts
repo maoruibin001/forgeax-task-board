@@ -9,10 +9,10 @@ function fixture(){
  const input:any={actorId:'author',expectedClaim:{...source.claim},stage:{targetTaskId:target.id,responsible:'workbench',nextStage:'source_adoption',candidateSha256:'a'.repeat(64),resourceIds:['candidate-evidence']}};
  return {source,target,input};
 }
-function registered(){const f=fixture();expect(registerStage(f.source,f.input,at)).toBeNull();return f;}
+function registered(){const f=fixture();expect(registerStage(f.source,f.input,at,[f.source,f.target])).toBeNull();return f;}
 function terminal(f:any){const before=structuredClone(f.source);f.source.status='blocked';f.source.claim=null;syncBlock(f.source,before,end,'unclassified');f.source.history.push({id:'terminal',actor:'author',type:'blocked',at:end});return f;}
 test('author claim required; registration is passive and survives original blocked transition',()=>{
- const f=fixture();f.input.expectedClaim.sessionId='foreign';expect(registerStage(f.source,f.input,at)).toBe('fresh_author_claim_required');
+ const f=fixture();f.input.expectedClaim.sessionId='foreign';expect(registerStage(f.source,f.input,at,[f.source,f.target])).toBe('fresh_author_claim_required');
  const g=registered();expect(stageView(g.source,[g.source,g.target],at)?.state).toBe('waiting_source_terminal');terminal(g);
  const v=stageView(g.source,[g.source,g.target],end)!;expect(v.state).toBe('eligible');expect(v.cause?.eventId).toBe('terminal');expect(g.source.status).toBe('blocked');expect(g.target.status).toBe('ready');
 });
@@ -32,8 +32,8 @@ test('two consumers compete for single policy claim; no repeated invocation afte
 test('unknown delivery stays occupied; named exception; notify accepted cannot count first action',()=>{
  const f=terminal(registered());const h=f.source.blockPolicy.handoff;claimStage(f.source,[f.source,f.target],{consumerId:'canonical-runtime',handoffId:h.id},end);
  const i:any={consumerId:'canonical-runtime',handoffId:h.id,receipt:{state:'first_action_confirmed'}};
- expect(stageReceipt(f.source,i,end)).toBe('correlated_claim_and_first_action_required');
- i.receipt={state:'dispatch_unknown',reason:'unknown_not_safe_to_retry'};expect(stageReceipt(f.source,i,end)).toBeNull();
+ expect(stageReceipt(f.source,i,end,[f.source,f.target])).toBe('correlated_claim_and_first_action_required');
+ i.receipt={state:'dispatch_unknown',reason:'unknown_not_safe_to_retry'};expect(stageReceipt(f.source,i,end,[f.source,f.target])).toBeNull();
  expect(h.exception.responsible).toBe('workbench');expect(h.state).toBe('dispatch_unknown');
  expect(claimStage(f.source,[f.source,f.target],i,end)).toBe('stage_not_eligible');
 });
