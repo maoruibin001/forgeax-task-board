@@ -310,6 +310,19 @@ async function openResource(link) {
   note.textContent = `Resource URL ${url.href}. The embedded preview may require sign-in or permission from the resource owner.`;
   content.append(note);
   const status = document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = 'Loading resource preview…'; content.append(status);
+  const attachmentRoot = new URL('attachments/', location.href);
+  if (url.origin === attachmentRoot.origin && url.pathname.startsWith(attachmentRoot.pathname)
+    && /\.(?:png|jpe?g|gif|webp|avif)$/i.test(url.pathname)) {
+    const image = document.createElement('img');
+    image.alt = link.textContent;
+    image.style.maxWidth = '100%';
+    image.referrerPolicy = 'no-referrer';
+    image.onload = () => { status.textContent = 'Image preview loaded.'; };
+    image.onerror = () => { status.textContent = 'Unable to load the image. Check the address and access permissions.'; };
+    image.src = url.href;
+    content.append(image);
+    return;
+  }
   const frame = document.createElement('iframe'); frame.title = link.textContent; frame.setAttribute('sandbox', ''); frame.referrerPolicy = 'no-referrer';
   frame.onload = () => { status.textContent = 'Preview request finished. Check the pane below for the resource.'; };
   frame.onerror = () => { status.textContent = 'Unable to load the resource. Check the address and access permissions.'; };
